@@ -16,6 +16,7 @@ interface Props {
 
 const { result, page, totalPages, selectedCoin = 'all', selectedStatus = 'credited', configured, timeZone = getConfig().timeZone } = Astro.props;
 const coins = ['USDC', 'USDT'] as const;
+const merchantRows = result.rows.filter(row => row.matchStatus === 'merchant' && row.orderId != null && row.orderPublicId != null);
 const shortId = (value: string) => value.length > 24 ? `${value.slice(0, 12)}…${value.slice(-8)}` : value;
 const showTime = (timestamp: number | null) => {
   if (timestamp == null || !Number.isFinite(timestamp)) return '—';
@@ -42,11 +43,11 @@ const statusFor = (row: BinanceLedgerResult['rows'][number]): { label: string; t
   <div class="mb-5 flex flex-wrap items-start justify-between gap-4">
     <div>
       <h2 id="binance-ledger-title" class="text-xl font-semibold">币安收款记录</h2>
-      <p class="mt-2 max-w-4xl text-sm leading-7 text-muted">查看币安账户的 USDC、USDT 充币记录，并与商店已付款订单核对。未匹配商店订单的充值单独列示，不计入商店收款。</p>
+      <p class="mt-2 max-w-4xl text-sm leading-7 text-muted">仅显示已关联 MingShop 商店订单的币安收款。其他账户充值不会记录或统计。</p>
     </div>
     <form method="POST" action="/admin/payments?tab=binance">
       <input type="hidden" name="action" value="sync_binance" />
-      <button disabled={!configured} class="rounded-lg bg-brand px-5 py-3 text-sm font-medium text-on-brand hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50">同步币安收款记录</button>
+      <button disabled={!configured} class="rounded-lg bg-brand px-5 py-3 text-sm font-medium text-on-brand hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50">同步店铺收款</button>
     </form>
   </div>
 
@@ -64,13 +65,9 @@ const statusFor = (row: BinanceLedgerResult['rows'][number]): { label: string; t
       const summary = result.summary[coin];
       return <section aria-label={`${coin} 收款汇总`} class="rounded-xl border border-line bg-surface p-5">
         <div class="flex items-center justify-between gap-3"><h3 class="text-base font-semibold">{coin}</h3><span class="text-xs text-muted">最近 89 天</span></div>
-        <p class="mt-4 text-xs text-muted">已匹配商店收款</p>
+        <p class="mt-4 text-xs text-muted">店铺已入账收款</p>
         <p class="mt-1 break-all text-2xl font-semibold tabular-nums">{summary.merchantAmount} <span class="text-sm font-normal">{coin}</span></p>
         <p class="mt-1 text-xs text-muted">{summary.merchantCount} 笔已入账且已匹配商店订单</p>
-        <dl class="mt-4 space-y-2 border-t border-line pt-4 text-sm">
-          <div class="flex flex-wrap justify-between gap-x-4 gap-y-1"><dt class="text-muted">币安已入账合计 · {summary.confirmedCount} 笔</dt><dd class="break-all tabular-nums">{summary.confirmedAmount} {coin}</dd></div>
-          <div class="flex flex-wrap justify-between gap-x-4 gap-y-1"><dt class="text-muted">未匹配商店订单 · {summary.unmatchedCount} 笔</dt><dd class="break-all tabular-nums">{summary.unmatchedAmount} {coin}</dd></div>
-        </dl>
         <p class="mt-4 text-xs leading-6 text-muted">等待入账 {summary.pendingCount} 笔 · 已入账未解锁 {summary.lockedCount} 笔 · 待核对 {summary.reviewCount} 笔</p>
       </section>;
     })}
@@ -96,32 +93,31 @@ const statusFor = (row: BinanceLedgerResult['rows'][number]): { label: string; t
   </form>
 
   <div class="mb-3 flex flex-wrap items-center justify-between gap-3 text-sm">
-    <h3 class="font-semibold">{selectedStatus === 'credited' ? '已入账成功记录' : '全部充币记录'} · {result.count} 笔</h3>
+    <h3 class="font-semibold">{selectedStatus === 'credited' ? '店铺已入账收款' : '全部店铺收款'} · {result.count} 笔</h3>
     <p class="text-xs text-muted">每页 50 条 · 金额分别按 USDC / USDT 显示</p>
   </div>
   <div class="overflow-x-auto rounded-lg border border-line">
     <table class="admin-table w-full min-w-[1150px] text-left text-sm">
-      <caption class="sr-only">币安充币记录与商店订单核对结果</caption>
+      <caption class="sr-only">MingShop 商店币安订单收款记录</caption>
       <thead><tr class="border-b border-line bg-surface text-xs text-muted">
         <th scope="col" class="p-3">充值 / 到账时间</th><th scope="col" class="p-3">商店订单</th><th scope="col" class="p-3">币种 / 网络</th><th scope="col" class="p-3">充值 ID / TxID</th><th scope="col" class="p-3">订单原币金额</th><th scope="col" class="p-3">充币金额</th><th scope="col" class="p-3">币安入账状态</th><th scope="col" class="p-3">核对结果</th>
       </tr></thead>
-      <tbody>{result.rows.map(row => {
+      <tbody>{merchantRows.map(row => {
         const status = statusFor(row);
-        const matchedOrder = row.matchStatus === 'merchant' && row.orderId != null && row.orderPublicId != null;
         return <tr class="border-b border-line">
           <td class="p-3 whitespace-nowrap"><span class="block">{showTime(row.insertTime)}</span>{row.completeTime != null && <span class="mt-1 block text-xs text-muted">到账：{showTime(row.completeTime)}</span>}</td>
-          <td class="p-3">{matchedOrder ? <a href={`/admin/orders/${row.orderPublicId}`} class="text-accent hover:underline">#{row.orderId}</a> : <span class="text-muted">{row.matchStatus === 'pending_order' ? '待订单完成' : '—'}</span>}</td>
+          <td class="p-3"><a href={`/admin/orders/${row.orderPublicId}`} class="text-accent hover:underline">#{row.orderId}</a></td>
           <td class="p-3 whitespace-nowrap"><span class="block font-medium">{row.coin}</span><span class="text-xs text-muted">{row.network}</span></td>
           <td class="p-3 font-mono text-xs"><span class="block" title={row.depositId}>{shortId(row.depositId)}</span><span class="mt-1 block text-muted" title={row.txId}>{shortId(row.txId)}</span></td>
-          <td class="p-3 tabular-nums whitespace-nowrap">{matchedOrder && row.orderAmountMinor != null && row.orderCurrency ? `${formatPrice(row.orderAmountMinor, row.orderCurrency)} ${row.orderCurrency.toUpperCase()}` : '—'}</td>
+          <td class="p-3 tabular-nums whitespace-nowrap">{row.orderAmountMinor != null && row.orderCurrency ? `${formatPrice(row.orderAmountMinor, row.orderCurrency)} ${row.orderCurrency.toUpperCase()}` : '—'}</td>
           <td class="p-3 tabular-nums whitespace-nowrap">{row.amount} {row.coin}</td>
           <td class:list={['p-3 whitespace-nowrap', status.tone]}>{status.label}</td>
-          <td class:list={['p-3 whitespace-nowrap', matchedOrder ? 'text-green-700' : 'text-amber-800']}>{matchedOrder ? '已匹配商店订单' : row.matchStatus === 'pending_order' ? '已关联付款，待订单完成' : '未匹配商店订单'}</td>
+          <td class="p-3 whitespace-nowrap text-green-700">已匹配商店订单</td>
         </tr>;
       })}</tbody>
     </table>
-    {result.rows.length === 0 && <p class="px-4 py-12 text-center text-sm leading-7 text-muted">{result.lastSuccessAt ? '当前筛选条件下没有充币记录。' : '尚未同步币安收款记录。点击“同步币安收款记录”读取真实记录。'}</p>}
+    {merchantRows.length === 0 && <p class="px-4 py-12 text-center text-sm leading-7 text-muted">暂无符合条件的 MingShop 币安订单收款。</p>}
   </div>
   <Pagination page={page} totalPages={totalPages} hrefFor={(value: number) => queryHref('/admin/payments', { tab: 'binance', coin: selectedCoin === 'all' ? undefined : selectedCoin, bstatus: selectedStatus === 'all' ? 'all' : undefined, page: value > 1 ? value : undefined })} />
-  <p class="mt-4 text-xs leading-6 text-muted">汇总按完整同步范围计算，不随分页变化。金额为币种数量，未包含退款记录。币安账户充值可能包含个人转入；未匹配商店订单的记录不会自动创建订单或触发发货。</p>
+  <p class="mt-4 text-xs leading-6 text-muted">仅同步 MingShop 订单收款；币种金额分别统计，不包含退款记录。</p>
 </section>

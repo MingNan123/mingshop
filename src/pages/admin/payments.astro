@@ -29,7 +29,7 @@ let errorText = '';
 const notices: Record<string, string> = {
   applied: '币安收款网络已更新。新订单使用新的收款配置，已生成的付款请求仍按原配置核对。',
   reconciled: '本次入账核对已完成。符合入账条件的订单已交给订单流程处理；未确认的付款继续等待。',
-  synced: '币安充币记录已同步。未匹配商店订单的入账单独展示，不计入店铺已匹配收款。',
+  synced: 'MingShop 店铺收款已同步，仅记录已关联商店订单的币安入账。',
   sync_busy: '币安收款记录正在同步，请稍后刷新查看结果。',
 };
 const notice = notices[Astro.url.searchParams.get('result') ?? ''] ?? '';

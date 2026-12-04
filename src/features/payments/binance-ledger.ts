@@ -1,5 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import schema from '../../../migrations/0053_binance_account_ledger.sql?raw';
+import merchantOnlySchema from '../../../migrations/0054_binance_merchant_receipts_only.sql?raw';
 import { BinanceApiError, createBinanceClient, type BinanceCredentials, type BinanceDeposit } from './binance-api';
 import { ensurePendingStablecoinSchema } from './lightning/pending';
 import { ensureBinanceSchema } from './binance-reconciliation';
@@ -81,13 +82,45 @@ type LedgerDeposit = Omit<BinanceLedgerRow,
 type ReadClient = Pick<ReturnType<typeof createBinanceClient>, 'getDeposits'>;
 type SyncOptions = { force?: boolean; client?: ReadClient; now?: () => number };
 type ListOptions = { coin?: BinanceLedgerCoin; status?: 'credited' | 'all'; limit?: number; offset?: number };
+type EligibleClaim = { depositId: string; coin: BinanceLedgerCoin; network: string; txId: string };
+
+const merchantGuardStatements = merchantOnlySchema.replace(/--[^\r\n]*/g, '')
+  .match(/\s*CREATE\s+TRIGGER[\s\S]*?\bEND\s*;|[^;]+;/gi)?.map(sql => sql.trim()).filter(Boolean) ?? [];
+const MERCHANT_CACHE_CLEANUP = merchantGuardStatements[0];
+
+const ELIGIBLE_CLAIMS_SELECT = `SELECT c.deposit_id AS depositId, upper(o.payment_method) AS coin,
+  c.network, lower(c.tx_id) AS txId
+  FROM binance_deposit_claims c INNER JOIN orders o ON o.public_id = c.pending_public_id
+    AND o.provider_payment_id = 'binance:' || c.deposit_id
+    AND o.payment_method IN ('usdc', 'usdt')
+  WHERE length(trim(c.tx_id)) > 0 AND length(trim(c.network)) > 0`;
+
+// Every persistence statement rechecks the authoritative association. Neither
+// a browser value nor a coincidental amount/address/time can qualify a receipt.
+const JSON_MERCHANT_EXISTS = `EXISTS (SELECT 1 FROM binance_deposit_claims c
+  INNER JOIN orders o ON o.public_id = c.pending_public_id
+    AND o.provider_payment_id = 'binance:' || c.deposit_id
+    AND o.payment_method = lower(json_extract(j.value, '$.coin'))
+  WHERE c.deposit_id = json_extract(j.value, '$.depositId')
+    AND c.network = json_extract(j.value, '$.network')
+    AND length(trim(json_extract(j.value, '$.txId'))) > 0
+    AND c.tx_id = lower(json_extract(j.value, '$.txId')))`;
 
 export async function ensureBinanceLedgerSchema(db: D1Database): Promise<void> {
-  if (ensured.has(db)) return;
+  if (ensured.has(db)) {
+    // Associations can be removed by an administrator after an earlier sync.
+    // Clean every generation; merely hiding unrelated rows is insufficient.
+    await db.prepare(MERCHANT_CACHE_CLEANUP).run();
+    return;
+  }
   await ensurePendingStablecoinSchema(db);
   await ensureBinanceSchema(db);
   const statements = schema.replace(/--[^\r\n]*/g, '').split(';').map(sql => sql.trim()).filter(Boolean);
   await db.batch(statements.map(sql => db.prepare(sql)));
+  if (merchantGuardStatements.length !== 3 || !MERCHANT_CACHE_CLEANUP?.startsWith('DELETE')) {
+    throw new BinanceLedgerError('storage_failed');
+  }
+  await db.batch(merchantGuardStatements.map(sql => db.prepare(sql)));
   ensured.add(db);
 }
 
@@ -155,8 +188,9 @@ function payloadChunks(entries: LedgerDeposit[]): string[] {
 }
 
 /**
- * Fetches account receipts for reporting only. Neither this function nor its
- * persistence batch writes orders, settlement claims, inventory or email.
+ * Fetches receipts for existing shop orders only. Other account deposits are
+ * discarded before normalization and are never persisted or reported. Neither
+ * this function nor its batch writes orders, claims, inventory or email.
  */
 export async function syncBinanceLedger(
   db: D1Database,
@@ -183,17 +217,28 @@ export async function syncBinanceLedger(
     if (clock() - started >= FETCH_BUDGET_MS) throw new BinanceLedgerError('timeout');
   };
   try {
-    const client = options.client ?? createBinanceClient(credentials);
+    const claims = await db.prepare(ELIGIBLE_CLAIMS_SELECT).all<EligibleClaim>();
+    const eligible = new Map((claims.results ?? []).map(row => [row.depositId, row]));
+    const neededCoins = new Set([...eligible.values()].map(row => row.coin));
+    // No paid-shop-order association means no reason to read account history.
+    const client = eligible.size ? options.client ?? createBinanceClient(credentials) : null;
     const deposits = new Map<string, LedgerDeposit>();
     for (const coin of ['USDC', 'USDT'] as const) {
+      if (!neededCoins.has(coin)) continue;
       let complete = false;
       for (let page = 0; page < MAX_PAGES; page++) {
         checkBudget();
-        const rows = await client.getDeposits(coin, start, end, page * PAGE_SIZE, PAGE_SIZE);
+        const rows = await client!.getDeposits(coin, start, end, page * PAGE_SIZE, PAGE_SIZE);
         checkBudget();
         if (!Array.isArray(rows) || rows.length > PAGE_SIZE) throw new BinanceLedgerError('invalid_response');
         for (const row of rows) {
+          const association = eligible.get(row?.id);
+          if (!association) continue;
           const normalized = normalizeDeposit(row, coin, start, end);
+          if (normalized.coin !== association.coin || normalized.network !== association.network
+            || normalized.txId.toLowerCase() !== association.txId || !normalized.txId.trim()) {
+            throw new BinanceLedgerError('invalid_response');
+          }
           const previous = deposits.get(normalized.depositId);
           if (previous && JSON.stringify(previous) !== JSON.stringify(normalized)) throw new BinanceLedgerError('invalid_response');
           deposits.set(normalized.depositId, normalized);
@@ -203,9 +248,8 @@ export async function syncBinanceLedger(
       if (!complete) throw new BinanceLedgerError('incomplete_history');
     }
 
-    // All pages of BOTH coins must validate before the first financial write.
-    // A generation is published in the same transaction as its rows. If the key
-    // now reads another account, old rows cannot contaminate its active totals.
+    // All required pages must finish before any receipt is written. The only
+    // publishable rows have an existing, still-authoritative paid order.
     checkBudget();
     const committedAt = clock();
     if (!Number.isSafeInteger(committedAt) || committedAt < started || committedAt >= started + LEASE_MS) {
@@ -222,14 +266,15 @@ export async function syncBinanceLedger(
       statements.push(db.prepare(
         `INSERT INTO binance_ledger_sync_state(id)
          SELECT 0 WHERE EXISTS (
-           SELECT 1 FROM json_each(?) j JOIN binance_deposit_ledger l
+           SELECT 1 FROM json_each(?) j LEFT JOIN binance_deposit_ledger l
              ON l.deposit_id = json_extract(j.value, '$.depositId')
-           WHERE l.coin IS NOT json_extract(j.value, '$.coin')
+           WHERE (l.deposit_id IS NOT NULL AND (l.coin IS NOT json_extract(j.value, '$.coin')
              OR l.network IS NOT json_extract(j.value, '$.network')
              OR l.amount IS NOT json_extract(j.value, '$.amount')
              OR l.address IS NOT json_extract(j.value, '$.address')
              OR l.tx_id IS NOT json_extract(j.value, '$.txId')
-             OR l.insert_time IS NOT json_extract(j.value, '$.insertTime')
+             OR l.insert_time IS NOT json_extract(j.value, '$.insertTime')))
+             OR NOT ${JSON_MERCHANT_EXISTS}
          ) AND EXISTS (SELECT 1 FROM binance_ledger_sync_state
            WHERE id = 1 AND lease_token = ? AND lease_until > ?)`,
       ).bind(payload, lease, committedAt));
@@ -247,6 +292,7 @@ export async function syncBinanceLedger(
           FROM json_each(?) j
          WHERE EXISTS (SELECT 1 FROM binance_ledger_sync_state
            WHERE id = 1 AND lease_token = ? AND lease_until > ?)
+           AND ${JSON_MERCHANT_EXISTS}
          ON CONFLICT(deposit_id) DO UPDATE SET
            coin = excluded.coin, network = excluded.network, amount = excluded.amount,
            address = excluded.address, tx_id = excluded.tx_id, status = excluded.status,
@@ -281,11 +327,11 @@ const LEDGER_SELECT = `SELECT l.deposit_id AS depositId, l.coin, l.network, l.am
   l.insert_time AS insertTime, l.complete_time AS completeTime,
   o.id AS orderId, o.public_id AS orderPublicId, o.amount_total_cents AS orderAmountMinor,
   o.currency AS orderCurrency, c.pending_public_id AS pendingPublicId,
-  CASE WHEN o.id IS NOT NULL THEN 'merchant' WHEN c.pending_public_id IS NOT NULL THEN 'pending_order' ELSE 'unmatched' END AS matchStatus
+  'merchant' AS matchStatus
   FROM binance_deposit_ledger l
-  LEFT JOIN binance_deposit_claims c ON c.deposit_id = l.deposit_id
+  INNER JOIN binance_deposit_claims c ON c.deposit_id = l.deposit_id
     AND c.network = l.network AND length(l.tx_id) > 0 AND c.tx_id = lower(l.tx_id)
-  LEFT JOIN orders o ON o.public_id = c.pending_public_id AND o.provider_payment_id = 'binance:' || l.deposit_id
+  INNER JOIN orders o ON o.public_id = c.pending_public_id AND o.provider_payment_id = 'binance:' || l.deposit_id
     AND o.payment_method = lower(l.coin)
   WHERE l.generation = (SELECT last_generation FROM binance_ledger_sync_state WHERE id = 1)
     AND l.insert_time >= (SELECT window_start FROM binance_ledger_sync_state WHERE id = 1)
@@ -307,8 +353,7 @@ function summarize(rows: BinanceLedgerRow[]): Record<BinanceLedgerCoin, BinanceL
       const units = amountUnits(row.amount);
       total.confirmedCount++;
       amounts[row.coin].confirmed += units;
-      if (row.matchStatus === 'merchant') { total.merchantCount++; amounts[row.coin].merchant += units; }
-      else { total.unmatchedCount++; amounts[row.coin].unmatched += units; }
+      total.merchantCount++; amounts[row.coin].merchant += units;
     } else if (row.status === 6) total.lockedCount++;
     else if (row.status === 0 && row.travelRuleStatus !== 1) total.pendingCount++;
     else total.reviewCount++;
@@ -321,7 +366,7 @@ function summarize(rows: BinanceLedgerRow[]): Record<BinanceLedgerCoin, BinanceL
   return result;
 }
 
-/** Account receipts and merchant receipts are intentionally separate totals. */
+/** Lists only authoritative shop-order receipts, never account-wide deposits. */
 export async function loadBinanceLedger(db: D1Database, options: ListOptions = {}): Promise<BinanceLedgerResult> {
   await ensureBinanceLedgerSchema(db);
   if (options.coin !== undefined && options.coin !== 'USDC' && options.coin !== 'USDT') throw new Error('Invalid Binance ledger coin filter.');
