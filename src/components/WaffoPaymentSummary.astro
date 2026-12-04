@@ -2,7 +2,9 @@
 import {env} from 'cloudflare:workers';
 import {formatPrice,formatDate,getConfig} from '../config';
 import {merchantLedgerSummary} from '../features/payments/waffoLedgerDb';
-const {totals,state}=await merchantLedgerSummary(env.DB);
+import {queryHref} from '../pagination';
+interface Props { summary?: Awaited<ReturnType<typeof merchantLedgerSummary>>; }
+const {totals,state}=Astro.props.summary ?? await merchantLedgerSummary(env.DB);
 const timeZone=Astro.locals.settings?.timeZone??getConfig().timeZone;
 ---
 <section class="mb-8 rounded-lg border border-line bg-white p-5" aria-label="Waffo 实际付款">
@@ -23,7 +25,7 @@ const timeZone=Astro.locals.settings?.timeZone??getConfig().timeZone;
       <p class="mt-2 text-xs text-gray-500">已退款 {formatPrice(total.refunded_minor,total.currency)}
         {total.unknown_refunds>0 ? ` · ${total.unknown_refunds} 笔退款金额待核对` : ` · 扣除退款后 ${formatPrice(total.amount_minor-total.refunded_minor,total.currency)}`}
       </p>
-      {total.unmatched>0 && <p class="mt-2 text-xs text-amber-800">{total.unmatched} 笔与商店订单尚未核对一致，请查看交易对账。</p>}
+      {total.unmatched>0 && <a class="mt-2 block text-sm font-medium text-amber-800 underline" href={queryHref('/admin/payments',{review:'1',currency:total.currency})}>查看 {total.unmatched} 笔待核对付款 →</a>}
     </div>)}
   </div> : <p class="mt-4 text-sm text-gray-500">{state?.last_success_at ? '商户平台暂无成功付款。' : '尚未完成首次同步，请点击“同步商户付款”。'}</p>}
   <div class="mt-4 flex flex-wrap justify-between gap-2 text-xs text-gray-500">

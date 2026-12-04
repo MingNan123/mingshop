@@ -60,21 +60,21 @@ const weightRequired = zonesRequireWeight(shippingFor(Astro.locals.settings).con
 ---
 
 <AdminLayout title={`Edit ${product.name}`} active="products">
-  <a href="/admin/products" class="text-sm text-gray-500 hover:text-brand">&larr; Back to products</a>
+  <a href="/admin/products" class="text-sm text-gray-500 hover:text-brand">&larr; 返回商品列表</a>
   <div class="mt-4 mb-6 flex items-center justify-between gap-4">
-    <h1 class="text-2xl font-bold">Edit product</h1>
+    <h1 class="text-2xl font-bold">编辑商品</h1>
     <a
       href={`/products/${product.slug}`}
       target="_blank"
       rel="noopener"
       class="text-sm text-accent hover:underline"
     >
-      View on store ↗
+      查看商城商品 ↗
     </a>
   </div>
   <ProductForm
     action={`/api/admin/products/${product.public_id}`}
-    submitLabel="Save changes"
+    submitLabel="保存商品"
     product={product}
     categoryOptions={categoryOptions}
     selectedCategoryIds={selectedCategoryIds}
@@ -87,9 +87,10 @@ const weightRequired = zonesRequireWeight(shippingFor(Astro.locals.settings).con
 
   <section id="gallery" class="mt-12 scroll-mt-20 border-t border-line pt-8">
     <div class="mb-4 flex items-baseline justify-between gap-3">
-      <h2 class="text-xs uppercase tracking-widest text-gray-400">Images</h2>
-      <span class="text-xs text-gray-400">Changes here save automatically</span>
+      <h2 class="text-xs uppercase tracking-widest text-gray-400">商品图库</h2>
+      <span class="text-xs text-gray-400">图片操作单独保存，上传或从媒体库添加会刷新本页</span>
     </div>
+    <p role="status" data-gallery-feedback class="mb-2 text-sm text-muted"></p>
 
     <form
       method="POST"
@@ -239,14 +240,9 @@ const weightRequired = zonesRequireWeight(shippingFor(Astro.locals.settings).con
 
   <section id="options" class="mt-12 scroll-mt-20 border-t border-line pt-8">
     <div class="mb-5">
-      <h2 class="text-xs uppercase tracking-widest text-gray-400">Variants &amp; add-ons</h2>
+      <h2 class="text-xs uppercase tracking-widest text-gray-400">规格与附加选项</h2>
       <p class="mt-1 max-w-prose text-xs text-gray-500">
-        Optional. <strong class="font-medium text-gray-700">Variants</strong> are pickable options
-        with their own price &amp; stock (e.g. Size) — the buyer chooses one, and the variant becomes
-        the inventory unit. <strong class="font-medium text-gray-700">Add-ons</strong> are checkbox
-        extras that add to the line price (e.g. Gift wrap), with no stock of their own. Everything
-        here saves together with the <strong class="font-medium text-gray-700">Save changes</strong>
-        button at the top.
+        规格使用各自的价格和库存，附加选项在商品价格上加价。点“保存商品”后，这里的修改与商品资料一起生效。
       </p>
     </div>
 
@@ -499,7 +495,7 @@ const weightRequired = zonesRequireWeight(shippingFor(Astro.locals.settings).con
         form="product-form"
         class="rounded-md bg-brand px-5 py-2 font-medium text-white hover:bg-brand-hover"
       >
-        Save changes
+        保存商品
       </button>
     </div>
   </section>
@@ -515,17 +511,33 @@ const weightRequired = zonesRequireWeight(shippingFor(Astro.locals.settings).con
       const action = list.dataset.action || '';
       const rows = () =>
         Array.from(list.children).filter((el) => el instanceof HTMLElement);
-      const send = (params) =>
-        fetch(action, {
-          method: 'POST',
-          headers: { 'content-type': 'application/x-www-form-urlencoded' },
-          body: new URLSearchParams(params),
-        });
-      const persistOrder = () => {
+      const feedback = document.querySelector('[data-gallery-feedback]');
+      let savedOrder = rows();
+      const send = async (params) => {
+        list.inert = true;
+        feedback.textContent = '正在保存图片更改…';
+        try {
+          const response = await fetch(action, {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-partial': '1' },
+            body: new URLSearchParams(params),
+          });
+          if (response.status !== 204) throw new Error('Image update not confirmed');
+          feedback.textContent = '图片更改已保存。';
+          return true;
+        } catch {
+          feedback.textContent = '未确认图片更改已保存。请先保存商品资料，再刷新图库核对。';
+          return false;
+        } finally {
+          list.inert = false;
+        }
+      };
+      const persistOrder = async () => {
         const p = new URLSearchParams();
         p.set('_action', 'reorder');
         for (const li of rows()) p.append('order', li.dataset.imageId || '');
-        return send(p);
+        if (await send(p)) savedOrder = rows();
+        else list.append(...savedOrder);
       };
 
       let dragging = null;
@@ -569,19 +581,13 @@ const weightRequired = zonesRequireWeight(shippingFor(Astro.locals.settings).con
           list.insertBefore(li, list.firstElementChild);
           await persistOrder();
         } else if (type === 'delete') {
-          if (!confirm('Delete this image?')) return;
-          await send({ _action: 'delete', image_id: li.dataset.imageId });
-          li.remove();
+          if (!confirm('从此商品移除这张图片？')) return;
+          if (await send({ _action: 'delete', image_id: li.dataset.imageId })) {
+            li.remove();
+            savedOrder = rows();
+          }
         } else if (type === 'alt') {
           await send(new FormData(form));
-          const btn = form.querySelector('button[type="submit"]');
-          if (btn) {
-            const original = btn.textContent;
-            btn.textContent = 'Saved';
-            setTimeout(() => {
-              btn.textContent = original;
-            }, 1200);
-          }
         }
       });
     }
@@ -658,7 +664,10 @@ const weightRequired = zonesRequireWeight(shippingFor(Astro.locals.settings).con
         const thumb = el.closest('[data-thumb]');
         if (thumb) {
           const row = thumb.closest('[data-variant-row], [data-extra-row]');
-          if (row) selectThumb(row, thumb.getAttribute('data-thumb') || '');
+          if (row) {
+            selectThumb(row, thumb.getAttribute('data-thumb') || '');
+            document.dispatchEvent(new Event('product-options-changed'));
+          }
           closeAllPalettes();
           return;
         }
@@ -675,6 +684,7 @@ const weightRequired = zonesRequireWeight(shippingFor(Astro.locals.settings).con
           } else {
             row.remove();
           }
+          document.dispatchEvent(new Event('product-options-changed'));
         }
       });
 
@@ -693,6 +703,7 @@ const weightRequired = zonesRequireWeight(shippingFor(Astro.locals.settings).con
         selectThumb(clone, ''); // new variants default to the main product photo
         clone.querySelector('[data-remove-row]')?.classList.remove('hidden');
         rows.appendChild(clone); // append at the end
+        document.dispatchEvent(new Event('product-options-changed'));
         clone.querySelector('input[name$="_label"]')?.focus();
       });
     };

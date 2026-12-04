@@ -6,8 +6,6 @@ import {
   countOrders,
   listOrders,
   getOrder,
-  getOrderByPublicId,
-  findOrderPublicIdByReference,
   listUnresolvedInventoryExceptions,
 } from '../../../features/orders/db';
 import { orderByClause } from '../../../features/orders/sort';
@@ -18,6 +16,7 @@ import { liveOrderFilter } from '../../../features/orders/live';
 import { merchantPaymentsForOrders } from '../../../features/payments/waffoLedgerDb';
 import FilterBar from '../../../components/FilterBar.astro';
 import {
+  orderPaymentLabel,
   parseOrderFilters,
   orderFilterClause,
   orderFilterParams,
@@ -26,38 +25,6 @@ import {
   ORDER_METHOD_OPTIONS,
 } from '../../../features/orders/filter';
 import { listUnmatchedRefundEvents } from '../../../features/refunds/db';
-import {
-  parseOrderOrLegacyPublicId,
-  parsePublicId,
-  truncatePublicId,
-  PUBLIC_ID_TOKEN_LENGTH,
-} from '../../../features/ids/publicId';
-
-// Order lookup: a bare 10-char token, a full ord_<token> (or preserved legacy
-// public ID), or a legacy calculated number via order_reference_aliases. The
-// forms are checked in that order, and a hit redirects straight to the order.
-const rawQuery = Astro.url.searchParams.get('q');
-let lookupError: string | null = null;
-if (rawQuery !== null) {
-  const query = rawQuery.trim().replace(/^#/, '');
-  if (query !== '') {
-    const bareToken = parsePublicId(
-      `ord_${query.toLowerCase()}`,
-      'order',
-    );
-    const candidates = [
-      parseOrderOrLegacyPublicId(query, 'order'),
-      query.length === PUBLIC_ID_TOKEN_LENGTH ? bareToken : null,
-      await findOrderPublicIdByReference(env.DB, query),
-    ].filter((c): c is string => c !== null);
-    for (const candidate of candidates) {
-      const found = await getOrderByPublicId(env.DB, candidate);
-      if (found) return Astro.redirect(`/admin/orders/${found.public_id}`, 302);
-    }
-    lookupError = `No order matches “${query}”.`;
-  }
-}
-
 const sort = Astro.url.searchParams.get('sort');
 const dir = Astro.url.searchParams.get('dir');
 const filters = parseOrderFilters(Astro.url.searchParams);
@@ -77,6 +44,10 @@ const orders = await listOrders(
   offset,
   filterClause,
 );
+// Keep single-reference lookup direct; an email search shows the matching list.
+if (filters.query && !filters.query.includes('@') && matchCount === 1 && orders[0]?.public_id) {
+  return Astro.redirect('/admin/orders/' + orders[0].public_id, 302);
+}
 const merchantPayments = await merchantPaymentsForOrders(env.DB,orders.map(o=>o.id));
 // Sort and pagination links carry the active filters, so paging or re-sorting a
 // filtered list doesn't silently drop back to everything.
@@ -110,7 +81,7 @@ const conflictOrders = new Map(
 const listError = Astro.url.searchParams.get('error');
 ---
 
-<AdminLayout title="Orders" active="orders">
+<AdminLayout title="订单" active="orders">
   {
     inventoryExceptions.length > 0 && (
       <section id="inventory-exceptions" class="mb-8 rounded-lg border border-red-300 bg-red-50 px-5 py-4">
@@ -207,56 +178,31 @@ const listError = Astro.url.searchParams.get('error');
     )
   }
   <div class="mb-8 flex flex-wrap items-center justify-between gap-4">
-    <h1 class="font-serif text-3xl tracking-tight">Orders</h1>
+    <h1 class="font-serif text-3xl tracking-tight">订单</h1>
     <div class="flex flex-wrap items-center gap-3">
-      {/* Lookup accepts the customer reference in any form it was communicated:
-          the bare 10-char token, the full ord_ ID, or a legacy calculated
-          number preserved in order_reference_aliases. */}
-      <form method="GET" action="/admin/orders" class="flex items-center gap-2">
-        <input
-          type="search"
-          name="q"
-          value={rawQuery ?? ''}
-          placeholder="Order # or ID"
-          aria-label="Find an order by number or ID"
-          class="w-44 rounded-md border border-line bg-paper px-3 py-2 text-sm focus:border-brand focus:outline-none"
-        />
-        <button
-          type="submit"
-          class="rounded-md border border-line px-4 py-2 text-xs font-medium uppercase tracking-wider text-gray-700 hover:border-brand hover:text-brand"
-        >
-          Find
-        </button>
-      </form>
       {/* Exports exactly what's on screen. Handing back the whole table right
           after someone narrowed it is a quiet way to ship the wrong numbers. */}
       <a
         href={queryHref('/admin/orders/export.csv', filterQuery)}
         class="rounded-md border border-line px-4 py-2 text-xs font-medium uppercase tracking-wider text-gray-700 hover:border-brand hover:text-brand"
       >
-        {filtered ? 'Export these' : 'Export CSV'}
+        {filtered ? '导出筛选结果' : '导出 CSV'}
       </a>
     </div>
   </div>
 
-  {
-    lookupError && (
-      <p class="mb-6 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-        {lookupError}
-      </p>
-    )
-  }
-
   <FilterBar
+    compactFilters
     action="/admin/orders"
     active={filtered}
     count={matchCount}
-    noun="order"
-    hidden={{ sort: sort ?? undefined, dir: dir ?? undefined,include_demo:includeDemo?'1':undefined }}
+    noun="笔订单"
+    search={{ name: 'q', value: filters.query ?? null, placeholder: '订单号、邮箱或支付交易号' }}
+    hidden={{ review:filters.review?'1':undefined, sort: sort ?? undefined, dir: dir ?? undefined,include_demo:includeDemo?'1':undefined }}
     selects={[
       {
         name: 'status',
-        label: 'Payment',
+        label: '付款状态',
         anyLabel: 'All payments',
         value: filters.status,
         options: ORDER_STATUS_OPTIONS,
@@ -273,7 +219,7 @@ const listError = Astro.url.searchParams.get('error');
       },
       {
         name: 'method',
-        label: 'Method',
+        label: '支付渠道',
         anyLabel: 'All methods',
         value: filters.method,
         options: ORDER_METHOD_OPTIONS,
@@ -291,24 +237,23 @@ const listError = Astro.url.searchParams.get('error');
     <thead>
       <tr class="border-b border-line text-xs uppercase tracking-widest text-gray-400">
         <th class="py-3 pr-4 font-normal">
-          <a href={sortHref('order')} class="hover:text-brand">Order #{arrow('order')}</a>
-        </th>
-        <th class="py-3 pr-4 font-normal">Public ID</th>
-        <th class="py-3 pr-4 font-normal">
-          <a href={sortHref('email')} class="hover:text-brand">Email{arrow('email')}</a>
+          <a href={sortHref('order')} class="hover:text-brand">订单号{arrow('order')}</a>
         </th>
         <th class="py-3 pr-4 font-normal">
-          <a href={sortHref('total')} class="hover:text-brand">Total{arrow('total')}</a>
+          <a href={sortHref('email')} class="hover:text-brand">邮箱{arrow('email')}</a>
         </th>
         <th class="py-3 pr-4 font-normal">
-          <a href={sortHref('status')} class="hover:text-brand">Status{arrow('status')}</a>
+          <a href={sortHref('total')} class="hover:text-brand">金额{arrow('total')}</a>
+        </th>
+        <th class="py-3 pr-4 font-normal">
+          <a href={sortHref('status')} class="hover:text-brand">付款状态{arrow('status')}</a>
         </th>
         <th class="py-3 pr-4 font-normal">Waffo 客户实付</th>
         <th class="py-3 pr-4 font-normal">
-          <a href={sortHref('fulfillment')} class="hover:text-brand">Fulfillment{arrow('fulfillment')}</a>
+          <a href={sortHref('fulfillment')} class="hover:text-brand">履约{arrow('fulfillment')}</a>
         </th>
         <th class="py-3 font-normal">
-          <a href={sortHref('when')} class="hover:text-brand">When{arrow('when')}</a>
+          <a href={sortHref('when')} class="hover:text-brand">下单时间{arrow('when')}</a>
         </th>
       </tr>
     </thead>
@@ -316,25 +261,12 @@ const listError = Astro.url.searchParams.get('error');
       {
         orders.map((o) => (
           <tr class="border-b border-line">
-            <td data-label="Order #" class="py-3 pr-4">
+            <td data-label="订单号" class="py-3 pr-4">
               <a href={`/admin/orders/${o.public_id}`} class="text-accent tabular-nums hover:underline">
-                #{o.id}
+                #{orderReference(o.public_id, o.id, onCfg)}
               </a>
             </td>
-            <td data-label="Public ID" class="py-3 pr-4 font-mono text-xs">
-              {/* Shortened to the width of a current-format ID. Legacy hex/UUID
-                  IDs are more than twice as long and would otherwise stretch
-                  the column for every row. The link and the title keep the full
-                  value, so it stays copyable. */}
-              <a
-                href={`/admin/orders/${o.public_id}`}
-                title={o.public_id ?? undefined}
-                class="text-accent hover:underline"
-              >
-                {o.public_id ? truncatePublicId(o.public_id, 'order') : ''}
-              </a>
-            </td>
-            <td data-label="Email" class="py-3 pr-4">
+            <td data-label="邮箱" class="py-3 pr-4">
               {/* A long address is one unbreakable token, so left alone it sets
                   the table's width on its own and brings back the horizontal
                   scrollbar. Capped at sm+ only — the mobile card layout wraps
@@ -351,16 +283,16 @@ const listError = Astro.url.searchParams.get('error');
                 '—'
               )}
             </td>
-            <td data-label="Total" class="py-3 pr-4 tabular-nums">{formatPrice(o.amount_total_cents, o.currency)}</td>
-            <td data-label="Status" class="py-3 pr-4">
+            <td data-label="金额" class="py-3 pr-4 tabular-nums">{formatPrice(o.amount_total_cents, o.currency)}</td>
+            <td data-label="付款状态" class="py-3 pr-4">
               <span class="rounded-full bg-white px-2 py-0.5 text-xs uppercase tracking-wide text-gray-500 ring-1 ring-line">
-                {o.status}
+                {orderPaymentLabel(o)}
               </span>
             </td>
             <td data-label="Waffo 客户实付" class="py-3 pr-4 text-xs tabular-nums">
-              {o.payment_method==='waffo' ? (merchantPayments.get(o.id)?.length ? merchantPayments.get(o.id)!.map(p=><a href="/admin/payments" class="block text-accent hover:underline">{formatPrice(p.amount_minor,p.currency)} {p.currency}{p.match_status==='matched'?' ✓':' · 待核对'}</a>) : <a href="/admin/payments" class="text-gray-500">待同步核对</a>) : '—'}
+              {o.payment_method==='waffo' ? (merchantPayments.get(o.id)?.length ? merchantPayments.get(o.id)!.map(p=><a href={queryHref('/admin/payments',{payment:p.payment_id})} class="block text-accent hover:underline">{formatPrice(p.amount_minor,p.currency)} {p.currency}{p.match_status==='matched'?' ✓':' · 待核对'}</a>) : <a href="/admin/payments" class="text-gray-500">待同步核对</a>) : '—'}
             </td>
-            <td data-label="Fulfillment" class="py-3 pr-4">
+            <td data-label="履约" class="py-3 pr-4">
               <span
                 class={`rounded-full px-2 py-0.5 text-xs uppercase tracking-wide ring-1 ${
                   o.fulfillment_status === 'fulfilled'
@@ -368,10 +300,10 @@ const listError = Astro.url.searchParams.get('error');
                     : 'bg-white text-gray-500 ring-line'
                 }`}
               >
-                {o.fulfillment_status === 'fulfilled' ? 'Fulfilled' : 'Unfulfilled'}
+                {o.fulfillment_status === 'fulfilled' ? '已履约' : '待履约'}
               </span>
             </td>
-            <td data-label="When" class="py-3 text-gray-500">{formatDate(o.created_at, undefined, timeZone)}</td>
+            <td data-label="下单时间" class="py-3 text-gray-500">{formatDate(o.created_at, undefined, timeZone)}</td>
           </tr>
         ))
       }
@@ -379,7 +311,7 @@ const listError = Astro.url.searchParams.get('error');
         orders.length === 0 && (
           <tr>
             <td colspan="7" class="py-8 text-center text-gray-400">
-              {filtered ? 'No orders match these filters.' : 'No orders yet.'}
+              {filtered ? '没有符合当前条件的订单。' : '暂无订单。'}
             </td>
           </tr>
         )

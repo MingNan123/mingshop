@@ -105,5 +105,5 @@ export const POST: APIRoute = async ({ request, redirect, locals }) => {
     ...(created?.public_id ? [CACHE_TAG.product(created.public_id)] : []),
   ]);
   await scheduleProductTranslation(productId, locals.cfContext);
-  return redirect('/admin/products', 303);
+  return redirect(`/admin/products?message=${encodeURIComponent('商品已创建。')}`, 303);
 };

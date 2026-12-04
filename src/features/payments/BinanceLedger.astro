@@ -1,6 +1,7 @@
 ---
 import Pagination from '../../components/Pagination.astro';
 import { formatDate, formatPrice, getConfig } from '../../config';
+import { orderReference } from '../orders/number';
 import { queryHref } from '../../pagination';
 import type { BinanceLedgerResult } from './binance-ledger';
 
@@ -97,7 +98,7 @@ const statusFor = (row: BinanceLedgerResult['rows'][number]): { label: string; t
     <p class="text-xs text-muted">每页 50 条 · 金额分别按 USDC / USDT 显示</p>
   </div>
   <div class="overflow-x-auto rounded-lg border border-line">
-    <table class="admin-table w-full min-w-[1150px] text-left text-sm">
+    <table class="admin-table w-full sm:min-w-[1150px] text-left text-sm">
       <caption class="sr-only">MingShop 商店币安订单收款记录</caption>
       <thead><tr class="border-b border-line bg-surface text-xs text-muted">
         <th scope="col" class="p-3">充值 / 到账时间</th><th scope="col" class="p-3">商店订单</th><th scope="col" class="p-3">币种 / 网络</th><th scope="col" class="p-3">充值 ID / TxID</th><th scope="col" class="p-3">订单原币金额</th><th scope="col" class="p-3">充币金额</th><th scope="col" class="p-3">币安入账状态</th><th scope="col" class="p-3">核对结果</th>
@@ -105,14 +106,14 @@ const statusFor = (row: BinanceLedgerResult['rows'][number]): { label: string; t
       <tbody>{merchantRows.map(row => {
         const status = statusFor(row);
         return <tr class="border-b border-line">
-          <td class="p-3 whitespace-nowrap"><span class="block">{showTime(row.insertTime)}</span>{row.completeTime != null && <span class="mt-1 block text-xs text-muted">到账：{showTime(row.completeTime)}</span>}</td>
-          <td class="p-3"><a href={`/admin/orders/${row.orderPublicId}`} class="text-accent hover:underline">#{row.orderId}</a></td>
-          <td class="p-3 whitespace-nowrap"><span class="block font-medium">{row.coin}</span><span class="text-xs text-muted">{row.network}</span></td>
-          <td class="p-3 font-mono text-xs"><span class="block" title={row.depositId}>{shortId(row.depositId)}</span><span class="mt-1 block text-muted" title={row.txId}>{shortId(row.txId)}</span></td>
-          <td class="p-3 tabular-nums whitespace-nowrap">{row.orderAmountMinor != null && row.orderCurrency ? `${formatPrice(row.orderAmountMinor, row.orderCurrency)} ${row.orderCurrency.toUpperCase()}` : '—'}</td>
-          <td class="p-3 tabular-nums whitespace-nowrap">{row.amount} {row.coin}</td>
-          <td class:list={['p-3 whitespace-nowrap', status.tone]}>{status.label}</td>
-          <td class="p-3 whitespace-nowrap text-green-700">已匹配商店订单</td>
+          <td data-label="到账时间" class="p-3 whitespace-nowrap"><span class="block">{showTime(row.insertTime)}</span>{row.completeTime != null && <span class="mt-1 block text-xs text-muted">到账：{showTime(row.completeTime)}</span>}</td>
+          <td data-label="商店订单" class="p-3"><a href={`/admin/orders/${row.orderPublicId}`} class="text-accent hover:underline">#{orderReference(row.orderPublicId, row.orderId!, getConfig().orderNumber)}</a></td>
+          <td data-label="币种 / 网络" class="p-3 whitespace-nowrap"><span class="block font-medium">{row.coin}</span><span class="text-xs text-muted">{row.network}</span></td>
+          <td data-label="充值 ID / TxID" class="p-3 font-mono text-xs"><span class="block" title={row.depositId}>{shortId(row.depositId)}</span><span class="mt-1 block text-muted" title={row.txId}>{shortId(row.txId)}</span></td>
+          <td data-label="订单金额" class="p-3 tabular-nums whitespace-nowrap">{row.orderAmountMinor != null && row.orderCurrency ? `${formatPrice(row.orderAmountMinor, row.orderCurrency)} ${row.orderCurrency.toUpperCase()}` : '—'}</td>
+          <td data-label="充币金额" class="p-3 tabular-nums whitespace-nowrap">{row.amount} {row.coin}</td>
+          <td data-label="入账状态" class:list={['p-3 whitespace-nowrap', status.tone]}>{status.label}</td>
+          <td data-label="核对结果" class="p-3 whitespace-nowrap text-green-700">已匹配商店订单</td>
         </tr>;
       })}</tbody>
     </table>

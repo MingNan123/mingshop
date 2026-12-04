@@ -7,7 +7,7 @@ import { attachmentActive } from '../digitalDelivery/rollout.ts';
 import { parseProductTranslations, PRODUCT_TRANSLATION_LOCALES } from './translations';
 
 interface Props { action:string; submitLabel:string; product?:Product|null; error?:string|null; categoryOptions?:CategoryOption[]; selectedCategoryIds?:number[]; showImage?:boolean; formId?:string; weightUnit?:WeightUnit; weightRequired?:boolean; }
-const { action, submitLabel, product=null, error=null, categoryOptions=[], selectedCategoryIds=[], showImage=true, formId, weightUnit='g', weightRequired=false } = Astro.props;
+const { action, submitLabel, product=null, error=null, categoryOptions=[], selectedCategoryIds=[], showImage=true, formId='product-form', weightUnit='g', weightRequired=false } = Astro.props;
 const selected = new Set(selectedCategoryIds);
 const defaultCurrency = product?.currency ?? getConfig().currency;
 const priceDecimals = currencyDecimals(defaultCurrency);
@@ -20,7 +20,7 @@ const translations = parseProductTranslations(product?.translations_json);
 const localeLabels = { 'zh-Hant': '繁體中文', en: 'English', ko: '한국어', ja: '日本語' } as const;
 ---
 
-<form method="POST" action={action} enctype="multipart/form-data" id={formId} class="max-w-4xl space-y-6">
+<form method="POST" action={action} enctype="multipart/form-data" id={formId} data-product-editor class="max-w-4xl space-y-6">
   {error && <p class="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
 
   <div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_18rem]">
@@ -34,7 +34,18 @@ const localeLabels = { 'zh-Hant': '繁體中文', en: 'English', ko: '한국어'
         </div>
       </section>
 
-      <section class="rounded-lg border border-line bg-white p-5"><h2 class="font-medium">独立购买入口（可选）</h2><label class="mt-4 block text-sm font-medium" for="purchase_url">套餐或购买页面链接</label><input id="purchase_url" name="purchase_url" type="text" value={product?.purchase_url ?? ''} placeholder="https://example.com/packages" class={inputClass} /><p class="mt-2 text-xs text-gray-500">填写后，详情页显示“选择套餐并购买”，客户在链接页面选购；此商品不走普通购物车。价格作为起价展示，无需填写实体库存。留空沿用普通下单。</p></section>
+      <section id="purchase" class="scroll-mt-24 rounded-lg border border-line bg-white p-5"><h2 class="font-medium">独立购买入口（可选）</h2><label class="mt-4 block text-sm font-medium" for="purchase_url">套餐或购买页面链接</label><input id="purchase_url" name="purchase_url" type="text" value={product?.purchase_url ?? ''} placeholder="https://example.com/packages" class={inputClass} /><p class="mt-2 text-xs text-gray-500">填写后，详情页显示“选择套餐并购买”，客户在链接页面选购；此商品不走普通购物车。价格作为起价展示，无需填写实体库存。留空沿用普通下单。</p></section>
+
+      <section id="pricing" class="scroll-mt-24 rounded-lg border border-line bg-white p-5">
+        <div class="mb-5"><h2 class="font-medium">价格、真实数据与前台展示</h2><p class="mt-1 text-xs text-gray-500">真实库存用于控制商品能否购买，真实已售按已付款订单自动统计，仅后台可见；前台展示数字可手动编辑，客户会在商品卡片上看到。</p></div>
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div><label class="block text-sm font-medium" for="price">固定价格（{defaultCurrency.toUpperCase()}）</label><input id="price" name="price" type="number" step={priceStep} min="0" required value={price} data-stablecoin-price data-decimals={priceDecimals} data-stablecoin={stablecoinAvailable ? 'true' : 'false'} class={inputClass} /><p class="mt-1 text-xs text-gray-500">保存后作为 USDC / USDT 的统一固定收款金额。</p>{stablecoinAvailable && <p data-stablecoin-binding class:list={['mt-2 rounded-md border border-brand/20 bg-brand/5 px-3 py-2 text-xs text-gray-600', !stablecoinAmount && 'hidden']}>当前绑定金额：<strong data-stablecoin-amount>{stablecoinAmount}</strong></p>}</div>
+          <div><label class="block text-sm font-medium" for="stock">真实库存 <span class="text-red-600">（仅后台，控制购买）</span></label><input id="stock" name="stock" type="number" step="1" min="0" value={product?.stock ?? 0} class={inputClass} /><p class="mt-1 text-xs text-gray-500">订单和库存扣减使用此数字，客户看不到。</p></div>
+          <div class="rounded-md border border-blue-200 bg-blue-50 p-3"><label class="block text-sm font-medium text-blue-900" for="display_stock">前台展示库存 <span class="text-blue-700">（可编辑，客户可见）</span></label><input id="display_stock" name="display_stock" type="number" step="1" min="0" value={product?.display_stock ?? product?.stock ?? 0} class={inputClass} /><p class="mt-1 text-xs text-blue-700">只负责页面展示，不影响实际购买和库存扣减。</p></div>
+          <div class="rounded-md border border-blue-200 bg-blue-50 p-3"><label class="block text-sm font-medium text-blue-900" for="display_sold">前台展示已售 <span class="text-blue-700">（可编辑，客户可见）</span></label><input id="display_sold" name="display_sold" type="number" step="1" min="0" value={product?.display_sold ?? product?.sold ?? 0} class={inputClass} /><p class="mt-1 text-xs text-blue-700">客户看到此数字，可随时手动修改。</p></div>
+          <div class="rounded-md border border-gray-200 bg-gray-50 p-3 sm:col-span-2"><p class="text-sm font-medium">真实已售（仅后台、自动统计）</p><p class="mt-1 text-2xl font-semibold tabular-nums">{product?.sold ?? 0}</p><p class="mt-1 text-xs text-gray-500">来自已完成付款的订单，不能手动修改，也不会直接展示给客户。</p></div>
+        </div>
+      </section>
 
       <section id="translations" class="scroll-mt-24 rounded-lg border border-line bg-white p-5">
         <div class="mb-5"><h2 class="font-medium">商品多语言</h2><p class="mt-1 text-xs text-gray-500">保存后自动生成繁体、英文、韩文和日文译文，完成后随商城语言切换显示。翻译期间先显示中文；可手动调整译文，系统会保留你的修改。</p></div>
@@ -42,8 +53,8 @@ const localeLabels = { 'zh-Hant': '繁體中文', en: 'English', ko: '한국어'
           {PRODUCT_TRANSLATION_LOCALES.map((locale) => {
             const suffix = locale.replace('-', '_').toLowerCase();
             const value = translations[locale];
-            return <details class="rounded-md border border-line p-4" open={locale === 'en'}>
-              <summary class="cursor-pointer text-sm font-medium">{localeLabels[locale]}</summary>
+            return <details class="rounded-md border border-line p-4">
+              <summary class="cursor-pointer text-sm font-medium">{localeLabels[locale]} <span class="ml-2 text-xs font-normal text-muted">{value?.name && (!product?.description || value.description) ? '已有译文' : '待补全'}</span></summary>
               <div class="mt-4 space-y-3">
                 <div><label class="block text-sm font-medium" for={`translation_${suffix}_name`}>商品名称</label><input id={`translation_${suffix}_name`} name={`translation_${suffix}_name`} type="text" value={value?.name ?? ''} class={inputClass} /></div>
                 <div><label class="block text-sm font-medium" for={`translation_${suffix}_description`}>商品描述</label><textarea id={`translation_${suffix}_description`} name={`translation_${suffix}_description`} rows="5" class={inputClass}>{value?.description ?? ''}</textarea><p class="mt-1 text-xs text-gray-500">支持纯文本或 Markdown。</p></div>
@@ -59,17 +70,6 @@ const localeLabels = { 'zh-Hant': '繁體中文', en: 'English', ko: '한국어'
           <label class="flex items-center gap-2 rounded-md border border-line p-3 text-sm"><input name="collect_email" type="checkbox" checked={product?.collect_email === 1} class="h-4 w-4" />邮箱</label>
           <label class="flex items-center gap-2 rounded-md border border-line p-3 text-sm"><input name="collect_name" type="checkbox" checked={product?.collect_name === 1} class="h-4 w-4" />姓名</label>
           <label class="flex items-center gap-2 rounded-md border border-line p-3 text-sm"><input name="collect_virtual_region" type="checkbox" checked={product?.collect_virtual_region === 1} class="h-4 w-4" />虚拟地区</label>
-        </div>
-      </section>
-
-      <section id="pricing" class="scroll-mt-24 rounded-lg border border-line bg-white p-5">
-        <div class="mb-5"><h2 class="font-medium">价格、真实数据与前台展示</h2><p class="mt-1 text-xs text-gray-500">真实库存用于控制商品能否购买，真实已售按已付款订单自动统计，仅后台可见；前台展示数字可手动编辑，客户会在商品卡片上看到。</p></div>
-        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div><label class="block text-sm font-medium" for="price">固定价格（{defaultCurrency.toUpperCase()}）</label><input id="price" name="price" type="number" step={priceStep} min="0" required value={price} data-stablecoin-price data-decimals={priceDecimals} data-stablecoin={stablecoinAvailable ? 'true' : 'false'} class={inputClass} /><p class="mt-1 text-xs text-gray-500">保存后作为 USDC / USDT 的统一固定收款金额。</p>{stablecoinAvailable && <p data-stablecoin-binding class:list={['mt-2 rounded-md border border-brand/20 bg-brand/5 px-3 py-2 text-xs text-gray-600', !stablecoinAmount && 'hidden']}>当前绑定金额：<strong data-stablecoin-amount>{stablecoinAmount}</strong></p>}</div>
-          <div><label class="block text-sm font-medium" for="stock">真实库存 <span class="text-red-600">（仅后台，控制购买）</span></label><input id="stock" name="stock" type="number" step="1" min="0" value={product?.stock ?? 0} class={inputClass} /><p class="mt-1 text-xs text-gray-500">订单和库存扣减使用此数字，客户看不到。</p></div>
-          <div class="rounded-md border border-blue-200 bg-blue-50 p-3"><label class="block text-sm font-medium text-blue-900" for="display_stock">前台展示库存 <span class="text-blue-700">（可编辑，客户可见）</span></label><input id="display_stock" name="display_stock" type="number" step="1" min="0" value={product?.display_stock ?? product?.stock ?? 0} class={inputClass} /><p class="mt-1 text-xs text-blue-700">只负责页面展示，不影响实际购买和库存扣减。</p></div>
-          <div class="rounded-md border border-blue-200 bg-blue-50 p-3"><label class="block text-sm font-medium text-blue-900" for="display_sold">前台展示已售 <span class="text-blue-700">（可编辑，客户可见）</span></label><input id="display_sold" name="display_sold" type="number" step="1" min="0" value={product?.display_sold ?? product?.sold ?? 0} class={inputClass} /><p class="mt-1 text-xs text-blue-700">客户看到此数字，可随时手动修改。</p></div>
-          <div class="rounded-md border border-gray-200 bg-gray-50 p-3 sm:col-span-2"><p class="text-sm font-medium">真实已售（仅后台、自动统计）</p><p class="mt-1 text-2xl font-semibold tabular-nums">{product?.sold ?? 0}</p><p class="mt-1 text-xs text-gray-500">来自已完成付款的订单，不能手动修改，也不会直接展示给客户。</p></div>
         </div>
       </section>
 
@@ -93,12 +93,65 @@ const localeLabels = { 'zh-Hant': '繁體中文', en: 'English', ko: '한국어'
       {categoryOptions.length > 0 && <section id="categories" class="scroll-mt-24 rounded-lg border border-line bg-white p-5"><div class="mb-4"><h2 class="font-medium">商品分类</h2><p class="mt-1 text-xs text-gray-500">一个商品可以属于多个分类。</p></div><div class="max-h-56 space-y-1 overflow-auto rounded-md border border-line p-3">{categoryOptions.map((c) => (<label class="flex items-center gap-2 py-1 text-sm" style={`padding-left:${c.depth * 16}px`}><input type="checkbox" name="category" value={c.public_id} checked={selected.has(c.id)} class="h-4 w-4" />{c.name}</label>))}</div></section>}
     </div>
 
-    <aside class="h-fit space-y-4 lg:sticky lg:top-6">
-      <section class="rounded-lg border border-line bg-white p-5"><h2 class="font-medium">发布</h2><label class="mt-4 flex items-center gap-2 text-sm"><input name="active" type="checkbox" checked={product ? product.active === 1 : true} class="h-4 w-4" />立即上架到商城</label><p class="mt-2 text-xs text-gray-500">关闭后商品不会在商城公开显示。</p><input type="hidden" name="currency" value={defaultCurrency} /><div class="mt-5 grid gap-2"><button type="submit" class="rounded-md bg-brand px-5 py-2.5 font-medium text-on-brand hover:bg-brand-hover">{submitLabel}</button><a href="/admin/products" class="rounded-md border border-line px-5 py-2.5 text-center hover:bg-surface">取消</a></div></section>
-      {product && <nav class="rounded-lg border border-line bg-white p-4"><p class="mb-2 text-xs font-medium uppercase tracking-widest text-gray-400">快速定位</p><div class="grid gap-1 text-sm"><a href="#basic" class="hover:text-brand">基本信息</a><a href="#translations" class="hover:text-brand">商品多语言</a><a href="#pricing" class="hover:text-brand">价格与库存</a><a href="#buyer-fields" class="hover:text-brand">购买信息采集</a>{attachmentActive() && <a href="#shipping" class="hover:text-brand">配送设置</a>}{attachmentActive() && <a href="#digital" class="hover:text-brand">数字商品</a>}<a href="#categories" class="hover:text-brand">商品分类</a><a href="#gallery" class="hover:text-brand">商品图片库</a><a href="#options" class="hover:text-brand">规格与附加选项</a></div></nav>}
+    <aside class="h-fit space-y-4 lg:sticky lg:top-24">
+      <section class="rounded-lg border border-line bg-white p-5"><h2 class="font-medium">发布</h2><label class="mt-4 flex items-center gap-2 text-sm"><input name="active" type="checkbox" checked={product ? product.active === 1 : true} class="h-4 w-4" />立即上架到商城</label><p class="mt-2 text-xs text-gray-500">关闭后商品不会在商城公开显示。</p><input type="hidden" name="currency" value={defaultCurrency} /><div class="mt-5 grid gap-2"><span class="text-xs text-muted" data-product-save-state role="status"></span><button type="submit" class="rounded-md bg-brand px-5 py-2.5 font-medium text-on-brand hover:bg-brand-hover">{submitLabel}</button><a href="/admin/products" class="rounded-md border border-line px-5 py-2.5 text-center hover:bg-surface">取消</a></div></section>
+      {product && <nav class="rounded-lg border border-line bg-white p-4"><p class="mb-2 text-xs font-medium uppercase tracking-widest text-gray-400">快速定位</p><div class="grid gap-1 text-sm"><a href="#basic" class="hover:text-brand">基本信息</a><a href="#purchase" class="hover:text-brand">购买入口</a><a href="#pricing" class="hover:text-brand">价格与库存</a><a href="#translations" class="hover:text-brand">商品多语言</a><a href="#buyer-fields" class="hover:text-brand">购买信息采集</a>{attachmentActive() && <a href="#shipping" class="hover:text-brand">配送设置</a>}{attachmentActive() && <a href="#digital" class="hover:text-brand">数字商品</a>}<a href="#categories" class="hover:text-brand">商品分类</a><a href="#gallery" class="hover:text-brand">商品图片库</a><a href="#options" class="hover:text-brand">规格与附加选项</a></div></nav>}
     </aside>
   </div>
 </form>
+<div data-mobile-product-save hidden class="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-white p-3 pb-[max(.75rem,env(safe-area-inset-bottom))] shadow-lg lg:hidden">
+  <div class="flex items-center justify-between gap-3">
+    <span class="text-sm text-muted">商品有未保存的更改</span>
+    <button form={formId} type="submit" class="rounded-full bg-brand px-5 py-2 text-sm text-on-brand">{submitLabel}</button>
+  </div>
+</div>
+<style>
+  @media (width < 64rem) {
+    :global(body:has(> [data-mobile-product-save]:not([hidden]))) {
+      padding-bottom: calc(4.25rem + env(safe-area-inset-bottom));
+    }
+  }
+</style>
+<script>
+  function protectProductDraft() {
+    const form = document.querySelector<HTMLFormElement>('[data-product-editor]');
+    const notice = form?.querySelector<HTMLElement>('[data-product-save-state]');
+    const saveBar = document.querySelector<HTMLElement>('[data-mobile-product-save]');
+    if (!form || !notice || !saveBar) return;
+    // The admin panel's backdrop filter would otherwise pin the bar to the end of the panel.
+    document.body.appendChild(saveBar);
+    // FormData includes the external option rows linked with form="product-form".
+    const snapshot = () => JSON.stringify([...new FormData(form)].map(([key, value]) => {
+      if (typeof value === 'string') return [key, value];
+      return value.name ? [key, value.name, value.size, value.lastModified] : [key, null];
+    }));
+    const initial = snapshot();
+    const warnOnLeave = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    const updateNotice = () => {
+      const changed = initial !== snapshot();
+      window.removeEventListener('beforeunload', warnOnLeave);
+      if (changed) window.addEventListener('beforeunload', warnOnLeave);
+      notice.textContent = changed ? '有未保存的更改' : '';
+      saveBar.hidden = !changed;
+    };
+    const onFieldChange = (event: Event) => {
+      const field = event.target;
+      if ((field instanceof HTMLInputElement || field instanceof HTMLSelectElement ||
+        field instanceof HTMLTextAreaElement) && field.form === form) updateNotice();
+    };
+    document.addEventListener('input', onFieldChange);
+    document.addEventListener('change', onFieldChange);
+    document.addEventListener('product-options-changed', updateNotice);
+    form.addEventListener('submit', () => window.removeEventListener('beforeunload', warnOnLeave));
+    window.addEventListener('pageshow', updateNotice);
+  }
+  // Option-row templates are removed by the edit page's script before this snapshot.
+  if (document.readyState === 'complete') protectProductDraft();
+  else document.addEventListener('DOMContentLoaded', protectProductDraft, { once: true });
+</script>
 <script is:inline>
   const priceInput = document.querySelector('[data-stablecoin-price]');
   const binding = document.querySelector('[data-stablecoin-binding]');

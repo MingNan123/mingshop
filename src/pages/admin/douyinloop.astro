@@ -1,4 +1,5 @@
 ---
+import SoftwareAdminNav from '../../components/SoftwareAdminNav.astro';
 import AdminLayout from '../../layouts/AdminLayout.astro';
 import { formatMoney } from '../../money';
 import { douyinLoopCatalog, douyinLoopWebhookState } from '../../features/software/douyinloop-service';
@@ -14,10 +15,13 @@ try { drafts = await providerDraftAdminState(Astro.request); } catch {}
 ---
 <AdminLayout title="DouyinLoop 授权商城" active="douyinloop">
   <h1 class="text-2xl font-semibold">DouyinLoop · 商品与支付接入</h1>
+  <SoftwareAdminNav active="douyinloop" />
   <p class="mt-4 max-w-4xl text-sm leading-7 text-muted">DouyinLoop 统一管理迁入的原产品授权与新订单，旧卡权益保留；微任务继续独立管理。邀请码绑定客户与代理归属，发卡额度独立记录；进入授权后台仍需账号和密码。</p>
   {Astro.url.searchParams.get('message') && <p class="my-5 rounded border border-line p-4">{Astro.url.searchParams.get('message')}</p>}
   <div class="my-6 flex flex-wrap gap-3"><a href="https://douyin.mingshop123.com/license-admin" target="_blank" rel="noopener noreferrer" class="rounded bg-brand px-5 py-3 text-on-brand">打开授权后台</a><a href="/software/douyinloop" class="rounded border border-line px-5 py-3">预览购买页</a></div>
   {!catalog ? <p class="rounded border border-line p-5">尚无法读取新产品目录。请核对专用商户接口、HMAC 配置及后台商品映射，当前不开放支付。</p> : <><p class="mb-4 text-sm">客户邀请码：{catalog.invite_required ? '必填' : '选填；无邀请码归总后台直营'}。有效邀请码只绑定归属，不改变账号角色。</p><div class="overflow-x-auto rounded-xl border border-line"><table class="w-full text-left text-sm"><thead><tr><th class="p-4">商品</th><th>用途</th><th>价格</th><th>支付商品映射</th><th>状态</th></tr></thead><tbody>{catalog.products.map(product => <tr class="border-t border-line"><td class="p-4">{product.name}</td><td>{product.kind === 'agent_quota' ? '代理额度充值' : '客户授权卡'}</td><td>{formatMoney(product.amount, product.currency)}</td><td>{product.provider_product_id || '尚未绑定'}</td><td>{product.enabled && product.provider_product_id ? '已配置' : '未开放'}</td></tr>)}</tbody></table></div></>}
+  <details class="admin-integration" open={Astro.url.searchParams.has('message')}><summary>接入配置</summary>
   {drafts ? <ProviderDrafts state={drafts}/> : <p class="mt-7 rounded border border-line p-5">请使用商城管理员账号登录并刷新；草稿准备入口需要有效管理员会话。</p>}
   <div class="mt-7 rounded-xl border border-line p-5"><h2 class="font-semibold">专用支付通知</h2><p class="mt-3 text-sm leading-7 text-muted">状态：{webhook?.state ?? '等待迁移'}。新通知只处理服务端已登记的 DouyinLoop 订单意图；签名、商户、订单及金额核验均通过后才交付。创建结果不明确时不会自动重复创建。</p><form method="post" action="/api/admin/douyinloop" class="mt-4"><input type="hidden" name="csrf" value={drafts?.csrf ?? ''}/><input type="hidden" name="action" value="webhook"/><button disabled={!drafts || webhook?.state !== 'new'} class="rounded border border-line px-4 py-2 disabled:opacity-50">接入 DouyinLoop 支付通知</button></form><form method="post" action="/api/admin/douyinloop" class="mt-3"><input type="hidden" name="csrf" value={drafts?.csrf ?? ''}/><input type="hidden" name="action" value="webhook-reconcile"/><button disabled={!drafts} class="rounded border border-line px-4 py-2 disabled:opacity-50">只读核对并关联已有专用通知</button></form></div>
+  </details>
 </AdminLayout>

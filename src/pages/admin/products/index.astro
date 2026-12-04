@@ -41,9 +41,13 @@ const returnTo = Astro.url.pathname + Astro.url.search;
       <p class="mt-2 text-sm text-gray-500">管理商品、库存和上架状态。批量操作最多 100 个商品。</p>
     </div>
     <div class="flex flex-wrap items-center gap-3">
-      <button id="bulk-activate-button" type="submit" form="bulk-status-form" name="_action" value="activate" disabled class="rounded-md border border-green-200 px-4 py-2 text-xs font-medium uppercase tracking-wider text-green-700 opacity-40 disabled:cursor-not-allowed">批量上架</button>
-      <button id="bulk-deactivate-button" type="submit" form="bulk-status-form" name="_action" value="deactivate" disabled class="rounded-md border border-yellow-200 px-4 py-2 text-xs font-medium uppercase tracking-wider text-yellow-700 opacity-40 disabled:cursor-not-allowed">批量下架</button>
-      <button id="bulk-delete-button" type="submit" form="bulk-delete-form" disabled class="rounded-md border border-red-200 px-4 py-2 text-xs font-medium uppercase tracking-wider text-red-600 opacity-40 disabled:cursor-not-allowed">批量删除 <span id="selected-count">0</span> 个</button>
+      <div id="bulk-actions" hidden>
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="bulk-activate-button" type="submit" form="bulk-status-form" name="_action" value="activate" disabled class="rounded-md border border-green-200 px-4 py-2 text-xs font-medium uppercase tracking-wider text-green-700 opacity-40 disabled:cursor-not-allowed">批量上架</button>
+          <button id="bulk-deactivate-button" type="submit" form="bulk-status-form" name="_action" value="deactivate" disabled class="rounded-md border border-yellow-200 px-4 py-2 text-xs font-medium uppercase tracking-wider text-yellow-700 opacity-40 disabled:cursor-not-allowed">批量下架</button>
+          <button id="bulk-delete-button" type="submit" form="bulk-delete-form" disabled class="rounded-md border border-red-200 px-4 py-2 text-xs font-medium uppercase tracking-wider text-red-600 opacity-40 disabled:cursor-not-allowed">批量删除 <span id="selected-count">0</span> 个</button>
+        </div>
+      </div>
       <a href="/admin/products/new" class="rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover">新建商品</a>
     </div>
   </div>
@@ -98,6 +102,7 @@ const returnTo = Astro.url.pathname + Astro.url.search;
     const boxes = () => Array.from(document.querySelectorAll('input[type="checkbox"][name="ids"]'));
     const updateState = () => {
       const selected = boxes().filter((x) => x.checked).length;
+      document.getElementById('bulk-actions').hidden = selected === 0;
       document.getElementById('selected-count').textContent = String(selected);
       ['bulk-delete-button','bulk-activate-button','bulk-deactivate-button'].forEach((id) => { const b = document.getElementById(id); b.disabled = selected === 0; b.classList.toggle('opacity-40', selected === 0); });
       document.querySelectorAll('[data-status-id]').forEach((x) => { x.disabled = true; });

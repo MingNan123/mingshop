@@ -20,24 +20,28 @@ import { getConfig, formatPrice } from '../../config';
 import {
   isMethodAvailable,
   isPaymentMethod,
+  storefrontMethods,
   type PaymentMethod,
 } from '../../features/payments';
 import {
   getStoreSettings,
-  setSetting,
+  getSetting,
+  settingStatement,
+  type SettingKey,
   setPaymentMethodDisabled,
   setFeatureEnabled,
 } from '../../features/settings/db';
 import {
-  loadStablecoinProfiles,
-  saveStablecoinProfiles,
+  loadStablecoinProfileState,
+  stablecoinRevision,
+  serializeStablecoinProfiles,
   type StablecoinNetworkKind,
   type StablecoinNetworkProfile,
   type StablecoinToken,
 } from '../../features/payments/stablecoin-networks';
 import {
   getSecret,
-  setSecret,
+  secretStatement,
   vaultReady,
   type SecretName,
 } from '../../features/secrets/store';
@@ -51,6 +55,7 @@ import {
 import { getEmailProvider } from '../../features/email';
 import {
   normalizeEmailRecipients,
+  isValidEmailAddress,
   parseEmailRecipients,
   serializeEmailRecipients,
 } from '../../features/email/recipients';
@@ -262,7 +267,7 @@ function stablecoinProfilesFromForm(form: FormData): StablecoinNetworkProfile[] 
   return form
     .getAll('stablecoin_row')
     .map((row) => String(row))
-      .map((row, index): StablecoinNetworkProfile | null => {
+    .map((row, index): StablecoinNetworkProfile => {
       const token: StablecoinToken =
         String(form.get(`stablecoin_token:${row}`) ?? '').trim().toLowerCase() === 'usdc' ? 'usdc' : 'usdt';
       const kind: StablecoinNetworkKind =
@@ -271,7 +276,6 @@ function stablecoinProfilesFromForm(form: FormData): StablecoinNetworkProfile[] 
       const receiveAddress = String(form.get(`stablecoin_receive:${row}`) ?? '').trim();
       const endpoint = String(form.get(`stablecoin_endpoint:${row}`) ?? '').trim().replace(/\/+$/, '');
       const tokenAddress = String(form.get(`stablecoin_token_address:${row}`) ?? '').trim();
-      if (!label || !receiveAddress || !endpoint || !tokenAddress) return null;
       const baseId =
         String(form.get(`stablecoin_id:${row}`) ?? '').trim().toLowerCase() ||
         `${token}-${slug(label) || index + 1}`;
@@ -290,305 +294,375 @@ function stablecoinProfilesFromForm(form: FormData): StablecoinNetworkProfile[] 
         decimals: Number(form.get(`stablecoin_decimals:${row}`) ?? 6),
         confirmations: Number(form.get(`stablecoin_confirmations:${row}`) ?? (kind === 'tron' ? 1 : 12)),
       };
-    })
-    .filter((profile): profile is StablecoinNetworkProfile => profile !== null);
+    });
 }
 
 // Runtime mutations (POST). On success set a one-time flash cookie and redirect to a
 // CLEAN url (no ?msg lingering) — the GET below reads + clears it (Post/Redirect/Get).
+const sections = [
+  { id: 'general', label: '商城' }, { id: 'payments', label: '收款' },
+  { id: 'email', label: '邮箱' }, { id: 'images', label: '图片' },
+  { id: 'search', label: '搜索' }, { id: 'turnstile', label: '登录验证' },
+  { id: 'build-time', label: '部署信息' },
+] as const;
+type Panel = (typeof sections)[number]['id'];
+const actions: Record<string, [Panel, string]> = {
+  save_store: ['general', '商城信息'], save_logo: ['general', '商城标志'],
+  save_home: ['general', '商城首页'], save_announcement: ['general', '公告栏'],
+  save_weight_unit: ['general', '重量单位'], save_shippo: ['general', '配送标签'],
+  toggle_feature: ['general', '商城功能'], set_image_delivery: ['images', '图片交付'],
+  set_search: ['search', '搜索方式'], save_email: ['email', '邮箱设置'],
+  save_turnstile: ['turnstile', '登录验证'], save_default: ['payments', '默认支付方式'],
+  toggle_payment: ['payments', '支付状态'], save_stripe: ['payments', 'Stripe 设置'],
+  save_opennode: ['payments', 'OpenNode 设置'], save_lightning: ['payments', '闪电网络设置'],
+  save_alipay: ['payments', '支付宝设置'], save_wechatpay: ['payments', '微信支付设置'],
+  save_direct_wallets: ['payments', '稳定币收款设置'],
+};
+const requestedPanel = Astro.url.searchParams.get('panel');
+let activePanel: Panel = sections.find(({id}) => id === requestedPanel)?.id ?? 'general';
+let failedForm: FormData | undefined;
 let validationError = '';
+let invalidField = '';
+let errorStatus = 400;
 if (Astro.request.method === 'POST') {
   const form = await Astro.request.formData();
-  const action = form.get('_action');
-  // Each section submits its keys as `secret:<name>` inputs (blank = keep) plus an
-  // optional `clear:<name>` checkbox (remove). Process them with the section's save.
-  const applySecrets = async (names: SecretName[]) => {
-    for (const n of names) {
-      try {
-        if (String(form.get(`clear:${n}`)) === '1') await setSecret(env.DB, n, null);
-        else {
-          const v = String(form.get(`secret:${n}`) ?? '').trim();
-          if (v) await setSecret(env.DB, n, v);
-        }
-      } catch {
-        // No SECRETS_KEK → can't store; ignore (the UI gates key inputs on the KEK).
-      }
-    }
-  };
-  if (action === 'toggle_payment') {
-    const method = String(form.get('method') ?? '');
-    // `disabled` carries the NEW state the click applies (1 = turn off, 0 = turn on).
-    const disabled = String(form.get('disabled')) === '1';
-    const current = await getStoreSettings(env.DB);
-    if (!isPaymentMethod(method)) {
-      validationError = 'Unknown payment method.';
-    } else if (!disabled && !isMethodAvailable(method, current, capabilities.vault)) {
-      validationError = 'Configure this payment method before enabling it.';
-    } else {
-      await setPaymentMethodDisabled(env.DB, method, disabled);
-    }
-  } else if (action === 'toggle_feature') {
-    const feature = String(form.get('feature') ?? '');
-    const on = String(form.get('enabled')) === '1'; // `enabled` carries the NEW state
-    if (feature === 'cart_enabled' || feature === 'buy_now_enabled') {
-      await setFeatureEnabled(env.DB, feature, on);
-    } else if (
-      feature === 'discounts_enabled' ||
-      feature === 'tax_enabled' ||
-      feature === 'accounts_enabled' ||
-      feature === 'image_optimize' ||
-      feature === 'shipping_enabled'
-    ) {
-      let prerequisiteError = '';
-      if (on && (feature === 'discounts_enabled' || feature === 'tax_enabled')) {
-        const stripeSecret = await getSecret(env.DB, 'stripe_secret_key');
-        const stripeWebhook = await getSecret(env.DB, 'stripe_webhook_secret');
-        if (!stripeSecret || !stripeWebhook) {
-          prerequisiteError = 'Configure Stripe before enabling this Stripe-only feature.';
-        }
-      } else if (on && feature === 'accounts_enabled') {
-        if (!env.AUTH_SECRET) {
-          prerequisiteError = 'Set AUTH_SECRET before enabling customer accounts.';
-        } else if (!(await getEmailProvider())) {
-          prerequisiteError = 'Enable and configure email before enabling customer accounts.';
-        }
-      } else if (on && feature === 'image_optimize' && !env.IMAGES) {
-        prerequisiteError = 'Add the IMAGES binding and redeploy before enabling image optimization.';
-      }
-      if (prerequisiteError) {
-        validationError = prerequisiteError;
-      } else {
-        // These default OFF, so store an explicit '1'/'0' (absent = inherit config).
-        await setSetting(env.DB, feature, on ? '1' : '0');
-      }
-    }
-  } else if (action === 'save_weight_unit') {
-    // Display/input preference only: stored weights stay in grams, so changing the
-    // unit never rewrites a single product row — forms simply re-render converted.
-    const unit = String(form.get('weight_unit') ?? '');
-    await setSetting(env.DB, 'weight_unit', isWeightUnit(unit) && unit !== 'g' ? unit : '');
-  } else if (action === 'save_store') {
-    // Empty → setSetting deletes the row → falls back to the STORE_NAME default.
-    await setSetting(env.DB, 'store_name', String(form.get('store_name') ?? '').trim());
-    const zone = normalizeTimeZone(String(form.get('time_zone') ?? ''));
-    if (zone) {
-      await setSetting(env.DB, 'time_zone', zone);
-    } else {
-      validationError = 'Enter a valid IANA time zone, such as UTC or America/New_York.';
-    }
-  } else if (action === 'save_logo') {
-    const key = String(form.get('logo_image_key') ?? '').trim();
-    if (!key) {
-      // Empty → setSetting deletes the row → the header falls back to text.
-      await setSetting(env.DB, 'logo_image_key', '');
-    } else if (!(await setLogoFromMedia(env.DB, key))) {
-      // One guarded statement, sourced from `media`: checking first and writing
-      // second leaves a window where the file is deleted between the two, which
-      // would persist a key that renders a broken logo on every page.
-      validationError = 'That image is no longer in the media library.';
-    }
-  } else if (action === 'save_home') {
-    // The selector submits public IDs (page:page_… / product:prod_…); resolve
-    // them to the stored integer form here at the boundary. The stored setting
-    // keeps its existing `page:<id>` / `product:<id>` shape — it never leaves
-    // the server.
-    const choice = String(form.get('home_page') ?? '').trim();
-    let stored: string | null = null;
-    if (choice === '') {
-      stored = '';
-    } else if (choice.startsWith('page:')) {
-      const pid = parsePublicId(choice.slice('page:'.length), 'page');
-      const page = pid ? await getPageByPublicId(env.DB, pid) : null;
-      if (page) stored = `page:${page.id}`;
-    } else if (choice.startsWith('product:')) {
-      const pid = parsePublicId(choice.slice('product:'.length), 'product');
-      const product = pid ? await getProductByPublicId(env.DB, pid) : null;
-      if (product) stored = `product:${product.id}`;
-    }
-    if (stored !== null && (await homeTargetIsValid(env.DB, stored))) {
-      // '' deletes the row, so the catalog list is the default by absence.
-      await setSetting(env.DB, 'home_page', stored);
-    } else {
-      // Draft pages and inactive products are not valid targets — the same rule
-      // the storefront resolves by, so the setting cannot point somewhere that
-      // would silently fall back.
-      validationError = 'Choose a published page or an active product.';
-    }
-  } else if (action === 'save_announcement') {
-    // The message doubles as the on/off switch: empty deletes the row (setSetting
-    // treats '' as a delete), so there's no enabled flag to drift out of sync.
-    const message = String(form.get('announcement') ?? '').trim().slice(0, 200);
-    const href = String(form.get('announcement_href') ?? '').trim();
-    // The href is rendered into an <a>, so only allow a same-site path or an
-    // http(s) URL — never a javascript:/data: scheme, even from an admin.
-    const safeHref =
-      !href ||
-      (href.startsWith('/') && !href.startsWith('//')) ||
-      /^https?:\/\//i.test(href);
-    if (!safeHref) {
-      validationError = 'The announcement link must be a path like /sale or an http(s) URL.';
-    } else {
-      await setSetting(env.DB, 'announcement', message);
-      await setSetting(env.DB, 'announcement_href', message ? href : '');
-    }
-  } else if (action === 'set_image_delivery') {
-    const delivery = String(form.get('image_delivery') ?? '');
-    if (delivery === 'cloudflare') {
-      if (!onDemandImageDeliveryAvailable(getConfig().images.baseUrl)) {
-        validationError =
-          'Connect an HTTPS R2 custom domain and set IMAGE_BASE_URL before enabling on-demand images.';
-      } else {
-        await setSetting(env.DB, 'image_delivery', 'cloudflare');
-      }
-    } else if (delivery === 'original') {
-      await setSetting(env.DB, 'image_delivery', null);
-    } else {
-      validationError = 'Choose a valid image delivery method.';
-    }
-  } else if (action === 'set_search') {
-    // Runtime search backend. 'vector' needs the AI + VECTORIZE bindings; the
-    // search dispatcher falls back to keyword (FTS5) at query time if they're absent.
-    const provider = String(form.get('provider') ?? '');
-    if (provider === 'vector' && !semanticSearchAvailable(capabilities)) {
-      validationError = 'Add the AI and VECTORIZE bindings before enabling semantic search.';
-    } else if (provider === 'fts' || provider === 'vector') {
-      await setSetting(env.DB, 'search_provider', provider);
-    }
-  } else if (action === 'save_email') {
-    // Whole Email section: config + the Resend key, in one save. Store only the
-    // non-default config values so the table stays tidy (absent = default).
-    const requestedEnabled = String(form.get('email_enabled')) === '1';
-    const ep = String(form.get('email_provider') ?? '');
-    const provider = ep === 'cloudflare' ? 'cloudflare' : 'resend';
-    await setSetting(env.DB, 'email_provider', provider === 'cloudflare' ? 'cloudflare' : null);
-    await setSetting(env.DB, 'email_from', String(form.get('email_from') ?? '').trim() || null);
-    await setSetting(env.DB, 'email_from_name', String(form.get('email_from_name') ?? '').trim() || null);
-    const notify = normalizeEmailRecipients(form.getAll('email_notify_to'));
-    const recoveryEmail = String(form.get('admin_recovery_email') ?? '').trim().toLowerCase();
-    if (notify.invalid.length) {
-      validationError = `Fix invalid notification email: ${notify.invalid[0]}`;
-    } else if (recoveryEmail && !/^\S+@\S+\.\S+$/.test(recoveryEmail)) {
-      validationError = 'Fix the invalid admin recovery email.';
-    } else {
-      await setSetting(env.DB, 'email_notify_to', serializeEmailRecipients(notify.recipients) || null);
-      await setSetting(env.DB, 'admin_recovery_email', recoveryEmail || null);
-    }
-    await applySecrets(['resend_api_key']);
-    const ready =
-      provider === 'cloudflare'
-        ? !!env.EMAIL
-        : !!(await getSecret(env.DB, 'resend_api_key'));
-    await setSetting(env.DB, 'email_enabled', requestedEnabled && ready ? null : '0');
-    if (!validationError && requestedEnabled && !ready) {
-      validationError =
-        provider === 'cloudflare'
-          ? 'Add the EMAIL binding and redeploy before enabling Cloudflare Email.'
-          : 'Add a Resend API key before enabling email.';
-    }
-  } else if (action === 'save_turnstile') {
-    const requestedEnabled = String(form.get('turnstile_enabled')) === '1';
-    const siteKey = String(form.get('turnstile_site_key') ?? '').trim();
-    await setSetting(env.DB, 'turnstile_site_key', siteKey || null);
-    await applySecrets(['turnstile_secret_key']);
-    const secret = await getSecret(env.DB, 'turnstile_secret_key');
-    const ready = !!siteKey && !!secret;
-    await setSetting(env.DB, 'turnstile_enabled', requestedEnabled && ready ? '1' : null);
-    if (requestedEnabled && !ready) {
-      validationError = 'Add both the Turnstile site key and secret before enabling bot protection.';
-    }
-  } else if (action === 'save_default') {
-    const prov = String(form.get('payment_provider') ?? '');
-    const current = await getStoreSettings(env.DB);
-    const disabled = new Set(current.disabledPaymentMethods);
-    if (
-      !isPaymentMethod(prov) ||
-      !isMethodAvailable(prov, current, capabilities.vault) ||
-      disabled.has(prov)
-    ) {
-      validationError = 'Choose an enabled, configured payment method as the default.';
-    } else {
-      await setSetting(
-        env.DB,
-        'payment_provider',
-        prov === 'stripe' ? null : prov,
-      );
-    }
-  } else if (action === 'save_stripe') {
-    await applySecrets(['stripe_secret_key', 'stripe_webhook_secret']);
-  } else if (action === 'save_lightning') {
-    const requestedBackend = String(form.get('lightning_backend') ?? '');
-    if (requestedBackend !== 'lnbits' && requestedBackend !== 'phoenixd') {
-      validationError = 'Choose a valid Lightning backend.';
-    } else {
-      const backend = requestedBackend;
-      const urlField = backend === 'lnbits' ? 'lnbits_url' : 'phoenixd_url';
-      const secretName: SecretName =
-        backend === 'lnbits' ? 'lnbits_api_key' : 'phoenixd_password';
-      const url = String(form.get(urlField) ?? '').trim();
-      const suppliedSecret = String(form.get(`secret:${secretName}`) ?? '').trim();
-      const clearSecret = form.get(`clear:${secretName}`) === '1';
-      const existingSecret = clearSecret ? null : await getSecret(env.DB, secretName);
-      validationError =
-        lightningConfigurationError(
-          backend,
-          url,
-          !clearSecret && (!!suppliedSecret || !!existingSecret),
-        ) ?? '';
+  const action = String(form.get('_action') ?? '');
+  const group = Object.hasOwn(actions, action) ? actions[action] : undefined;
+  if (!group) return new Response('无法识别此设置。', { status: 400 });
+  activePanel = group[0];
 
-      if (!validationError) {
-        await setSetting(env.DB, 'lightning_backend', backend === 'lnbits' ? 'lnbits' : null);
-        await setSetting(env.DB, urlField, url);
-        await applySecrets([secretName]);
+  const writes: ReturnType<typeof settingStatement>[] = [];
+  let networkSnapshot: string | null | undefined;
+  function stage(key: SettingKey, value: string | null) {
+    writes.push(settingStatement(env.DB, key, value));
+  }
+  async function applySecrets(names: SecretName[]) {
+    for (const name of names) {
+      const clear = form.get(`clear:${name}`) === '1';
+      const value = String(form.get(`secret:${name}`) ?? '').trim();
+      if (clear || value) {
+        if (!capabilities.vault) {
+          validationError = '请先配置密钥存储，再保存密钥。';
+          return;
+        }
+        writes.push(await secretStatement(env.DB, name, clear ? null : value));
       }
     }
-  } else if (action === 'save_shippo') {
-    await applySecrets(['shippo_api_key']);
-  } else if (action === 'save_opennode') {
-    await setSetting(env.DB, 'opennode_api_url', String(form.get('opennode_api_url') ?? '').trim() || null);
-    await applySecrets(['opennode_api_key']);
-  } else if (action === 'save_direct_wallets') {
-    // Binance destinations are edited by authenticated account lookup on their
-    // own page. Saving another wallet must not silently downgrade verification.
-    const binanceProfiles = (await loadStablecoinProfiles(env.DB)).filter((p) => p.verification === 'binance');
-    const stablecoinProfiles = [...binanceProfiles, ...stablecoinProfilesFromForm(form).filter((p) => !binanceProfiles.some((b) => b.id === p.id))];
-    const firstUsdc = stablecoinProfiles.find((profile) => profile.enabled && profile.token === 'usdc');
-    const firstUsdt = stablecoinProfiles.find((profile) => profile.enabled && profile.token === 'usdt');
-    await setSetting(env.DB, 'alipay_payment_url', String(form.get('alipay_payment_url') ?? '').trim() || null);
-    await setSetting(env.DB, 'wechatpay_payment_url', String(form.get('wechatpay_payment_url') ?? '').trim() || null);
-    await applySecrets(['trongrid_api_key']);
-    try {
-      await saveStablecoinProfiles(env.DB, stablecoinProfiles);
-      await setSetting(env.DB, 'usdc_address', firstUsdc?.receiveAddress ?? null);
-      await setSetting(env.DB, 'usdc_network', firstUsdc?.label ?? null);
-      await setSetting(env.DB, 'usdt_address', firstUsdt?.receiveAddress ?? null);
-      await setSetting(env.DB, 'usdt_network', firstUsdt?.label ?? null);
-    } catch (error) {
-      validationError =
-        error instanceof Error ? error.message : 'Stablecoin network settings are invalid.';
+  }
+  async function hasSecretAfterSave(name: SecretName) {
+    if (form.get(`clear:${name}`) === '1') return false;
+    return Boolean(String(form.get(`secret:${name}`) ?? '').trim() || await getSecret(env.DB, name));
+  }
+  try {
+    if (action === 'toggle_payment') {
+      const method = String(form.get('method') ?? '');
+      // `disabled` carries the NEW state the click applies (1 = turn off, 0 = turn on).
+      const disabled = String(form.get('disabled')) === '1';
+      const current = await getStoreSettings(env.DB);
+      if (!isPaymentMethod(method)) {
+        validationError = '无法识别此支付方式。';
+      } else if (!disabled && !isMethodAvailable(method, current, capabilities.vault)) {
+        validationError = '请先完成该支付方式的配置。';
+      } else {
+        await setPaymentMethodDisabled(env.DB, method, disabled);
+      }
+    } else if (action === 'toggle_feature') {
+      const feature = String(form.get('feature') ?? '');
+      const on = String(form.get('enabled')) === '1'; // `enabled` carries the NEW state
+      if (feature === 'cart_enabled' || feature === 'buy_now_enabled') {
+        await setFeatureEnabled(env.DB, feature, on);
+      } else if (
+        feature === 'discounts_enabled' ||
+        feature === 'tax_enabled' ||
+        feature === 'accounts_enabled' ||
+        feature === 'image_optimize' ||
+        feature === 'shipping_enabled'
+      ) {
+        let prerequisiteError = '';
+        if (on && (feature === 'discounts_enabled' || feature === 'tax_enabled')) {
+          const stripeSecret = await getSecret(env.DB, 'stripe_secret_key');
+          const stripeWebhook = await getSecret(env.DB, 'stripe_webhook_secret');
+          if (!stripeSecret || !stripeWebhook) {
+            prerequisiteError = '请先配置 Stripe 后再开启此功能。';
+          }
+        } else if (on && feature === 'accounts_enabled') {
+          if (!env.AUTH_SECRET) {
+            prerequisiteError = '启用客户账号前请配置 AUTH_SECRET。';
+          } else if (!(await getEmailProvider())) {
+            prerequisiteError = '启用客户账号前请配置邮箱并开启发信。';
+          }
+        } else if (on && feature === 'image_optimize' && !env.IMAGES) {
+          prerequisiteError = '启用图片优化前请绑定 IMAGES 并重新部署。';
+        }
+        if (prerequisiteError) {
+          validationError = prerequisiteError;
+        } else {
+          // These default OFF, so store an explicit '1'/'0' (absent = inherit config).
+          stage(feature, on ? '1' : '0');
+        }
+      } else {
+        validationError = '无法识别此商城功能。';
+      }
+    } else if (action === 'save_weight_unit') {
+      // Display/input preference only: stored weights stay in grams, so changing the
+      // unit never rewrites a single product row — forms simply re-render converted.
+      const unit = String(form.get('weight_unit') ?? '');
+      if (isWeightUnit(unit)) stage('weight_unit', unit === 'g' ? null : unit);
+      else validationError = '请选择有效的重量单位。';
+    } else if (action === 'save_store') {
+      // Empty → setSetting deletes the row → falls back to the STORE_NAME default.
+      stage('store_name', String(form.get('store_name') ?? '').trim());
+      const zone = normalizeTimeZone(String(form.get('time_zone') ?? ''));
+      if (zone) {
+        stage('time_zone', zone);
+      } else {
+        invalidField = 'time_zone';
+        validationError = '请输入有效的时区，例如 Asia/Shanghai。';
+      }
+    } else if (action === 'save_logo') {
+      const key = String(form.get('logo_image_key') ?? '').trim();
+      if (!key) {
+        // Empty → setSetting deletes the row → the header falls back to text.
+        stage('logo_image_key', '');
+      } else if (!(await setLogoFromMedia(env.DB, key))) {
+        // One guarded statement, sourced from `media`: checking first and writing
+        // second leaves a window where the file is deleted between the two, which
+        // would persist a key that renders a broken logo on every page.
+        validationError = '媒体库中找不到这张图片，请重新选择。';
+      }
+    } else if (action === 'save_home') {
+      // The selector submits public IDs (page:page_… / product:prod_…); resolve
+      // them to the stored integer form here at the boundary. The stored setting
+      // keeps its existing `page:<id>` / `product:<id>` shape — it never leaves
+      // the server.
+      const choice = String(form.get('home_page') ?? '').trim();
+      let stored: string | null = null;
+      if (choice === '') {
+        stored = '';
+      } else if (choice.startsWith('page:')) {
+        const pid = parsePublicId(choice.slice('page:'.length), 'page');
+        const page = pid ? await getPageByPublicId(env.DB, pid) : null;
+        if (page) stored = `page:${page.id}`;
+      } else if (choice.startsWith('product:')) {
+        const pid = parsePublicId(choice.slice('product:'.length), 'product');
+        const product = pid ? await getProductByPublicId(env.DB, pid) : null;
+        if (product) stored = `product:${product.id}`;
+      }
+      if (stored !== null && (await homeTargetIsValid(env.DB, stored))) {
+        // '' deletes the row, so the catalog list is the default by absence.
+        stage('home_page', stored);
+      } else {
+        // Draft pages and inactive products are not valid targets — the same rule
+        // the storefront resolves by, so the setting cannot point somewhere that
+        // would silently fall back.
+        validationError = '请选择已发布的页面或已上架的商品。';
+      }
+    } else if (action === 'save_announcement') {
+      // The message doubles as the on/off switch: empty deletes the row (setSetting
+      // treats '' as a delete), so there's no enabled flag to drift out of sync.
+      const message = String(form.get('announcement') ?? '').trim().slice(0, 200);
+      const href = String(form.get('announcement_href') ?? '').trim();
+      // The href is rendered into an <a>, so only allow a same-site path or an
+      // http(s) URL — never a javascript:/data: scheme, even from an admin.
+      const safeHref =
+        !href ||
+        (href.startsWith('/') && !href.startsWith('//')) ||
+        /^https?:\/\//i.test(href);
+      if (!safeHref) {
+        invalidField = 'announcement_href';
+        validationError = '公告链接可填写站内路径或完整的 HTTP(S) 网址。';
+      } else {
+        stage('announcement', message);
+        stage('announcement_href', message ? href : '');
+      }
+    } else if (action === 'set_image_delivery') {
+      const delivery = String(form.get('image_delivery') ?? '');
+      if (delivery === 'cloudflare') {
+        if (!onDemandImageDeliveryAvailable(getConfig().images.baseUrl)) {
+          validationError =
+            'Connect an HTTPS R2 custom domain and set IMAGE_BASE_URL before enabling on-demand images.';
+        } else {
+          stage('image_delivery', 'cloudflare');
+        }
+      } else if (delivery === 'original') {
+        stage('image_delivery', null);
+      } else {
+        validationError = '请选择有效的图片显示方式。';
+      }
+    } else if (action === 'set_search') {
+      // Runtime search backend. 'vector' needs the AI + VECTORIZE bindings; the
+      // search dispatcher falls back to keyword (FTS5) at query time if they're absent.
+      const provider = String(form.get('provider') ?? '');
+      if (provider === 'vector' && !semanticSearchAvailable(capabilities)) {
+        validationError = '启用语义搜索前请绑定 AI 和 VECTORIZE。';
+      } else if (provider === 'fts' || provider === 'vector') {
+        stage('search_provider', provider);
+      } else {
+        validationError = '请选择有效的搜索方式。';
+      }
+    } else if (action === 'save_email') {
+      // Whole Email section: config + the Resend key, in one save. Store only the
+      // non-default config values so the table stays tidy (absent = default).
+      const enabled = form.get('email_enabled') === '1';
+      const provider = String(form.get('email_provider') ?? '');
+      const from = String(form.get('email_from') ?? '').trim();
+      const notify = normalizeEmailRecipients(form.getAll('email_notify_to'));
+      const recovery = String(form.get('admin_recovery_email') ?? '').trim().toLowerCase();
+      if (provider !== 'resend' && provider !== 'cloudflare') {
+        invalidField = 'email_provider';
+        validationError = '请选择有效的邮件服务商。';
+      } else if (from && !isValidEmailAddress(from)) {
+        invalidField = 'email_from';
+        validationError = '请输入有效的发件邮箱。';
+      } else if (notify.invalid.length) {
+        invalidField = 'email_notify_to';
+        validationError = `新订单提醒邮箱格式有误：${notify.invalid[0]}`;
+      } else if (recovery && !isValidEmailAddress(recovery)) {
+        invalidField = 'admin_recovery_email';
+        validationError = '请输入有效的管理员找回邮箱。';
+      } else if (enabled && provider === 'cloudflare' && !env.EMAIL) {
+        invalidField = 'email_provider';
+        validationError = '请先连接 Cloudflare 邮件服务，再启用发信。';
+      } else if (enabled && provider === 'resend' && !(await hasSecretAfterSave('resend_api_key'))) {
+        invalidField = 'secret:resend_api_key';
+        validationError = '请先填写 Resend API 密钥，再启用发信。';
+      } else {
+        await applySecrets(['resend_api_key']);
+        stage('email_enabled', enabled ? null : '0');
+        stage('email_provider', provider === 'resend' ? null : provider);
+        stage('email_from', from);
+        stage('email_from_name', String(form.get('email_from_name') ?? '').trim());
+        stage('email_notify_to', serializeEmailRecipients(notify.recipients));
+        stage('admin_recovery_email', recovery);
+      }
+    } else if (action === 'save_turnstile') {
+      const enabled = form.get('turnstile_enabled') === '1';
+      const siteKey = String(form.get('turnstile_site_key') ?? '').trim();
+      if (enabled && (!siteKey || !(await hasSecretAfterSave('turnstile_secret_key')))) {
+        invalidField = siteKey ? 'secret:turnstile_secret_key' : 'turnstile_site_key';
+        validationError = '开启登录验证前，请填写站点密钥和私钥。';
+      } else {
+        await applySecrets(['turnstile_secret_key']);
+        stage('turnstile_site_key', siteKey);
+        stage('turnstile_enabled', enabled ? '1' : null);
+      }
+    } else if (action === 'save_default') {
+      validationError = '结账页按可用渠道的优先级显示，请刷新查看当前顺序。';
+    } else if (action === 'save_stripe') {
+      await applySecrets(['stripe_secret_key', 'stripe_webhook_secret']);
+    } else if (action === 'save_lightning') {
+      const requestedBackend = String(form.get('lightning_backend') ?? '');
+      if (requestedBackend !== 'lnbits' && requestedBackend !== 'phoenixd') {
+        validationError = '请选择有效的闪电网络节点。';
+      } else {
+        const backend = requestedBackend;
+        const urlField = backend === 'lnbits' ? 'lnbits_url' : 'phoenixd_url';
+        const secretName: SecretName =
+          backend === 'lnbits' ? 'lnbits_api_key' : 'phoenixd_password';
+        const url = String(form.get(urlField) ?? '').trim();
+        const suppliedSecret = String(form.get(`secret:${secretName}`) ?? '').trim();
+        const clearSecret = form.get(`clear:${secretName}`) === '1';
+        const existingSecret = clearSecret ? null : await getSecret(env.DB, secretName);
+        validationError =
+          lightningConfigurationError(
+            backend,
+            url,
+            !clearSecret && (!!suppliedSecret || !!existingSecret),
+          ) ?? '';
+
+        if (validationError) invalidField = !url ? urlField : 'lightning_backend';
+        if (!validationError) {
+          stage('lightning_backend', backend === 'lnbits' ? 'lnbits' : null);
+          stage(urlField, url);
+          await applySecrets([secretName]);
+        }
+      }
+    } else if (action === 'save_shippo') {
+      await applySecrets(['shippo_api_key']);
+    } else if (action === 'save_opennode') {
+      const url = String(form.get('opennode_api_url') ?? '').trim();
+      if (url && (!URL.canParse(url) || !['https:', 'http:'].includes(new URL(url).protocol))) {
+        invalidField = 'opennode_api_url';
+        validationError = '请输入有效的 OpenNode 服务地址。';
+      } else {
+        stage('opennode_api_url', url || null);
+        await applySecrets(['opennode_api_key']);
+      }
+    } else if (action === 'save_alipay' || action === 'save_wechatpay') {
+      const key = action === 'save_alipay' ? 'alipay_payment_url' : 'wechatpay_payment_url';
+      const url = String(form.get(key) ?? '').trim();
+      if (url && !(URL.canParse(url) && /^https?:\/\//i.test(url)) && !(action === 'save_wechatpay' && /^weixin:\/\//i.test(url))) {
+        invalidField = key;
+        validationError = '请检查收款链接。';
+      } else {
+        stage(key, url);
+      }
+    } else if (action === 'save_direct_wallets' && (form.has('alipay_payment_url') || form.has('wechatpay_payment_url'))) {
+      validationError = '收款设置已升级，请刷新后重新保存。';
+    } else if (action === 'save_direct_wallets') {
+      // Binance destinations are edited by authenticated account lookup on their
+      // own page. Saving another wallet must not silently downgrade verification.
+      const state = await loadStablecoinProfileState(env.DB);
+      networkSnapshot = state.raw;
+      if (form.get('networks_revision') !== await stablecoinRevision(networkSnapshot)) {
+        errorStatus = 409;
+        validationError = '收款网络已在其他页面更新，请刷新并核对后再保存。';
+      } else {
+        const verified = state.profiles.filter(p => p.verification === 'binance');
+        const all = [...verified, ...stablecoinProfilesFromForm(form)];
+        try {
+          const profilesJson = serializeStablecoinProfiles(all);
+          // If Binance replaces the destinations after the read, the NOT NULL
+          // constraint aborts the entire D1 batch, including the legacy keys.
+          writes.push(env.DB.prepare(
+            "INSERT INTO settings (key,value) VALUES ('stablecoin_networks_json', " +
+            "CASE WHEN (SELECT value FROM settings WHERE key='stablecoin_networks_json') IS ? THEN ? ELSE NULL END) " +
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=datetime('now')"
+          ).bind(networkSnapshot, profilesJson));
+          for (const token of ['usdc', 'usdt'] as const) {
+            const first = all.find(profile => profile.enabled && profile.token === token);
+            stage(`${token}_address`, first?.receiveAddress ?? null);
+            stage(`${token}_network`, first?.label ?? null);
+          }
+        } catch {
+          validationError = '请逐条检查稳定币网络的名称、收款地址、节点和代币合约，所有网络合计最多 12 条。';
+        }
+        if (!validationError) await applySecrets(['trongrid_api_key']);
+      }
+    }
+    if (!validationError) {
+      if (writes.length) await env.DB.batch(writes);
+      await purgeCacheTags([CACHE_TAG.shell, CACHE_TAG.catalog]);
+    }
+  } catch {
+    errorStatus = 503;
+    validationError = '暂时无法确认保存结果，请刷新设置核对后重试。';
+    if (networkSnapshot !== undefined) {
+      const latest = await getSetting(env.DB, 'stablecoin_networks_json').catch(() => networkSnapshot);
+      if (latest !== networkSnapshot) {
+        errorStatus = 409;
+        validationError = '收款网络已在其他页面更新，请刷新并核对后再保存。';
+      }
     }
   }
-  // Admin saves are deliberately coarse and infrequent. Purge both public
-  // dependency roots after the write rather than risk a newly added setting
-  // silently missing its invalidation edge.
-  await purgeCacheTags([CACHE_TAG.shell, CACHE_TAG.catalog]);
-  // Background (JS) submit → no redirect; the client re-fetches + swaps the section.
+
   if (Astro.request.headers.get('x-requested-with') === 'fetch') {
-    return validationError
-      ? new Response(validationError, { status: 400 })
-      : new Response(null, { status: 204 });
-  }
-  // Invalid timezone: render the form with the error and retain the saved zone.
-  if (!validationError) {
-    // No-JS path: Post/Redirect/Get with a one-time flash banner.
-    Astro.cookies.set('flash', 'Settings updated', {
-      path: '/admin/settings',
-      maxAge: 15,
-      httpOnly: true,
-      sameSite: 'lax',
+    return Response.json({ message: validationError || `${group[1]}已保存`, field: invalidField }, {
+      status: validationError ? errorStatus : 200,
+      headers: { 'Cache-Control': 'no-store' },
     });
-    return Astro.redirect('/admin/settings', 303);
   }
+  if (!validationError) {
+    Astro.cookies.set('flash', `${group[1]}已保存`, {
+      path: '/admin/settings', maxAge: 15, httpOnly: true, sameSite: 'lax',
+    });
+    return Astro.redirect(`/admin/settings?panel=${activePanel}#${activePanel}`, 303);
+  }
+  Astro.response.status = errorStatus;
+  failedForm = form;
 }
+const failedAction = failedForm?.get('_action');
+const retained = (name: string, fallback: string) => String(failedForm?.get(name) ?? fallback);
 
 const cfg = getConfig();
 const { currency } = cfg;
@@ -601,9 +675,11 @@ if (flash) Astro.cookies.delete('flash', { path: '/admin/settings' });
 const msg = validationError || flash || Astro.url.searchParams.get('msg');
 
 const settings = await getStoreSettings(env.DB);
-const savedStablecoinProfiles = (await loadStablecoinProfiles(env.DB)).filter((p) => p.verification !== 'binance');
+const savedNetworks = await loadStablecoinProfileState(env.DB);
+const savedStablecoinProfiles = savedNetworks.profiles.filter(p => p.verification !== 'binance');
+const networksRevision = await stablecoinRevision(savedNetworks.raw);
 const disabledSet = new Set(settings.disabledPaymentMethods);
-// Store name is a runtime overlay (this field / the setup wizard) over STORE_NAME.
+// 商城名称 is a runtime overlay (this field / the setup wizard) over STORE_NAME.
 const storeName = settings.storeName ?? cfg.storeName;
 const logoUrl = settings.logoImageKey ? mediaUrl(settings.logoImageKey, cfg.images.baseUrl) : null;
 // Options for the home-page selector. Only published pages and active products
@@ -668,38 +744,38 @@ const reindexProcessed =
 const baseFeatureRows: { key: string; label: string; desc: string; on: boolean }[] = [
   {
     key: 'cart_enabled',
-    label: 'Cart & checkout',
-    desc: 'Add to cart and checkout. Off makes the store a browse-only catalog.',
+    label: '购物车与结账',
+    desc: '允许买家将商品加入购物车并结账。',
     on: settings.cartEnabled,
   },
   {
     key: 'buy_now_enabled',
-    label: 'Buy now',
-    desc: 'Express instant-checkout button on product pages — works even with the cart off.',
+    label: '立即购买',
+    desc: '在商品详情页显示直接结账按钮。',
     on: settings.buyNowEnabled,
   },
   {
     key: 'discounts_enabled',
-    label: 'Discount codes',
-    desc: 'Show the promo-code field at checkout. Codes are created in the Stripe Dashboard.',
+    label: '优惠码',
+    desc: '在结账时显示优惠码输入框。优惠码通过 Stripe 后台管理。',
     on: settings.discountsEnabled ?? cfg.discounts.enabled,
   },
   {
     key: 'tax_enabled',
-    label: 'Automatic tax',
-    desc: 'Charge sales tax / VAT via Stripe Tax — activate Stripe Tax in the Dashboard first.',
+    label: '自动计税',
+    desc: '通过 Stripe Tax 计算销售税或增值税。请先在 Stripe 后台启用。',
     on: settings.taxEnabled ?? cfg.tax.enabled,
   },
   {
     key: 'accounts_enabled',
-    label: 'Customer accounts',
-    desc: 'Passwordless (magic-link) customer login. Needs AUTH_SECRET + email configured.',
+    label: '客户账号',
+    desc: '使用邮件链接登录，需要配置登录签名密钥和发件邮箱。',
     on: settings.accountsEnabled ?? cfg.features.accounts,
   },
   {
     key: 'image_optimize',
-    label: 'Optimize images on upload',
-    desc: 'WebP-downscale product images via Cloudflare Images. Needs the IMAGES binding.',
+    label: '上传时优化图片',
+    desc: '使用 Cloudflare Images 缩小商品图片并转为 WebP，需要绑定 IMAGES。',
     on: settings.imageOptimize ?? cfg.images.optimizeOnUpload,
   },
 ];
@@ -710,15 +786,15 @@ const featureRows = baseFeatureRows.map((row) => ({
 
 const paymentMethods: { m: PaymentMethod; label: string }[] = [
   { m: 'waffo', label: 'Waffo Pancake' },
-  { m: 'stripe', label: 'Card (Stripe)' },
+  { m: 'stripe', label: '银行卡（Stripe）' },
   { m: 'lightning', label: 'Lightning' },
   { m: 'opennode', label: 'Bitcoin (OpenNode)' },
-  { m: 'alipay', label: 'Alipay direct' },
-  { m: 'wechatpay', label: 'WeChat Pay direct' },
-  { m: 'usdt', label: 'USDT direct' },
-  { m: 'usdc', label: 'USDC direct' },
-  { m: 'demo', label: 'Demo checkout' },
+  { m: 'alipay', label: '支付宝直收' },
+  { m: 'wechatpay', label: '微信支付直收' },
+  { m: 'usdt', label: 'USDT 直收' },
+  { m: 'usdc', label: 'USDC 直收' },
 ];
+const availableCheckoutMethods = storefrontMethods(settings, capabilities.vault);
 const pmRows = paymentMethods.map((r) => {
   const installed = isMethodAvailable(r.m, settings, capabilities.vault);
   return { ...r, installed, enabled: installed && !disabledSet.has(r.m) };
@@ -727,8 +803,7 @@ const pmRows = paymentMethods.map((r) => {
 // Payment config (default rail + Lightning node) — D1 settings; the keys are in the
 // vault below.
 const payments = {
-  provider: settings.paymentProvider,
-  lightningBackend: settings.lightningBackend,
+  lightningBackend: retained('lightning_backend', settings.lightningBackend),
   lnbitsUrl: settings.lnbitsUrl ?? '',
   phoenixdUrl: settings.phoenixdUrl ?? '',
   opennodeApiUrl: settings.opennodeApiUrl ?? '',
@@ -737,11 +812,12 @@ const payments = {
   usdcAddress: settings.usdcAddress ?? '',
   usdcNetwork: settings.usdcNetwork ?? 'Polygon',
 };
-const stablecoinRows = savedStablecoinProfiles.slice(0, STABLECOIN_MAX_ROWS);
+const stablecoinRows = failedForm && failedAction === 'save_direct_wallets'
+  ? stablecoinProfilesFromForm(failedForm)
+  : savedStablecoinProfiles.slice(0, STABLECOIN_MAX_ROWS);
 const stablecoinPresetsJson = JSON.stringify(stablecoinNetworkPresets).replace(/</g, '\\u003c');
 // Encrypted key vault (features/secrets). Keys are write-only — stored AES-GCM in
-// D1 under SECRETS_KEK, never echoed back. Needs a KEK; without it the vault is
-// dormant (the store runs demo-only).
+// D1 under SECRETS_KEK, never echoed back. Needs a KEK; without it the vault is dormant.
 const vault = capabilities.vault;
 const inD1 = (name: string) => settings.configuredSecrets.includes(name);
 // Per-method toggle/installed state, keyed by method for the cards below.
@@ -754,12 +830,14 @@ const stablecoinInstalled = pmMap.usdc.installed || pmMap.usdt.installed;
 // Email integration — config lives in D1 (overlaid on the build-time defaults), the
 // Resend API key in the vault. `from` defaults to the build-time config when blank.
 const email = {
-  enabled: settings.emailEnabled,
-  provider: settings.emailProvider,
-  from: settings.emailFrom ?? '',
-  fromName: settings.emailFromName ?? '',
+  enabled: failedAction === 'save_email' ? failedForm?.get('email_enabled') === '1' : settings.emailEnabled,
+  provider: retained('email_provider', settings.emailProvider),
+  from: retained('email_from', settings.emailFrom ?? ''),
+  fromName: retained('email_from_name', settings.emailFromName ?? ''),
   fromPlaceholder: cfg.email.from,
-  notifyRecipients: parseEmailRecipients(settings.emailNotifyTo || cfg.email.notifyTo),
+  notifyRecipients: failedForm && failedAction === 'save_email'
+    ? failedForm.getAll('email_notify_to').map(String)
+    : parseEmailRecipients(settings.emailNotifyTo || cfg.email.notifyTo),
   notifyPlaceholder: cfg.email.notifyTo || 'you@yourdomain.com',
 };
 const resendStoredInD1 = inD1('resend_api_key');
@@ -774,46 +852,29 @@ const selectedEmailReady =
 
 // Turnstile (bot protection) — enabled + sitekey in D1, secret in the vault.
 const turnstile = {
-  enabled: settings.turnstileEnabled,
-  siteKey: settings.turnstileSiteKey ?? '',
+  enabled: failedAction === 'save_turnstile' ? failedForm?.get('turnstile_enabled') === '1' : settings.turnstileEnabled,
+  siteKey: retained('turnstile_site_key', settings.turnstileSiteKey ?? ''),
 };
 const turnstileSecretInD1 = inD1('turnstile_secret_key');
 const turnstileSecretReady = !!(await getSecret(env.DB, 'turnstile_secret_key'));
 const turnstileReady =
   turnstileConfigured(settings, capabilities) && turnstileSecretReady;
 
-// Jump sub-nav targets.
-const sections = [
-  { id: 'general', label: 'General' },
-  { id: 'images', label: 'Images' },
-  { id: 'payments', label: 'Payments' },
-  { id: 'email', label: 'Email' },
-  { id: 'turnstile', label: 'Bot protection' },
-  { id: 'search', label: 'Search' },
-  { id: 'build-time', label: 'Build-time' },
-];
 ---
 
-<AdminLayout title="Settings" active="settings">
-  <h1 class="mb-4 font-serif text-3xl tracking-tight">Settings</h1>
-
-  {/* Sticky jump sub-nav — scales the single page without splitting into routes. */}
-  <nav
-    class="no-scrollbar sticky top-0 z-10 -mx-6 mb-6 flex gap-1 overflow-x-auto border-b border-line bg-paper/90 px-6 py-2 text-xs uppercase tracking-widest backdrop-blur sm:mx-0 sm:px-0"
-  >
-    {
-      sections.map((s) => (
-        <a href={`#${s.id}`} class="shrink-0 rounded px-3 py-1 text-gray-500 hover:text-brand">
-          {s.label}
-        </a>
-      ))
-    }
-  </nav>
-
+<AdminLayout title="设置" active="settings">
+  <h1 class="mb-4 text-3xl font-semibold tracking-tight">设置</h1>
+  <div class="settings-panels" data-failed-panel={validationError ? activePanel : undefined}>
+    <nav aria-label="设置分类" class="mb-5 flex flex-wrap gap-2 border-b border-line pb-4">
+      {sections.map(({id,label}) => (
+        <a href={`?panel=${id}#${id}`} aria-current={activePanel === id ? 'page' : undefined}
+          data-settings-tab={id} class="rounded-md border border-line px-3 py-2 text-sm font-medium">{label}</a>
+      ))}
+    </nav>
   {
     msg && (
       <p
-        data-flash
+        id="settings-feedback" tabindex="-1" data-flash role={validationError ? "alert" : "status"}
         class={`mb-6 rounded-md border px-3 py-2 text-sm ${
           validationError
             ? 'border-red-200 bg-red-50 text-red-700'
@@ -826,33 +887,34 @@ const sections = [
   }
 
   {/* ── General: store identity + storefront features (runtime) ───────────── */}
-  <section id="general" class="scroll-mt-16">
-    <h2 class="mb-2 text-lg font-bold">General</h2>
+  <section id="general" data-default-panel={activePanel === 'general' || undefined} class="scroll-mt-20">
+    <h2 class="mb-2 text-lg font-bold">商城设置</h2>
     <p class="mb-4 text-sm text-gray-500">
-      Store identity and storefront features — apply immediately, no redeploy.
+      管理商城名称、首页、公告和购物功能。保存后生效。
     </p>
 
     <form method="POST" class="mb-4 rounded-lg border border-gray-200 bg-white p-4">
       <input type="hidden" name="_action" value="save_store" />
       <div class="flex flex-wrap items-end gap-3">
         <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
-          Store name
+          商城名称
           <input
             type="text"
             name="store_name"
-            value={storeName}
+            value={retained('store_name', storeName)}
             class="w-64 rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none"
           />
         </label>
         <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
-          Store time zone
+          商城时区
           <input
             type="text"
             name="time_zone"
-            value={timeZone}
+            aria-invalid={invalidField === 'time_zone' || undefined}
+            value={retained('time_zone', timeZone)}
             required
             list="tz-list"
-            placeholder="Search e.g. America/New_York"
+            placeholder="搜索时区，例如 Asia/Shanghai"
             class="w-64 rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none"
           />
           <datalist id="tz-list">
@@ -861,27 +923,27 @@ const sections = [
         </label>
       </div>
       <p class="mt-3 text-xs text-gray-400">
-        The time zone controls stored UTC date display. Use an IANA name such as
-        <code>UTC</code> or <code>America/New_York</code>.
+        订单时间按此时区显示，可填写
+        <code>Asia/Shanghai</code> 或 <code>UTC</code>。
       </p>
       <button
         type="submit"
         class="mt-4 rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover"
       >
-        Save
+        保存商城信息
       </button>
     </form>
 
     <form method="POST" class="mb-4 rounded-lg border border-gray-200 bg-white p-4">
       <input type="hidden" name="_action" value="save_logo" />
-      <p class="mb-3 text-xs uppercase tracking-widest text-gray-400">Logo</p>
+      <p class="mb-3 text-xs uppercase tracking-widest text-gray-400">商城标志</p>
       <div class="flex flex-wrap items-center gap-4">
         <div
           class="flex h-14 w-40 shrink-0 items-center justify-center rounded-md border border-gray-200 bg-gray-50 px-2"
         >
           {
             logoUrl ? (
-              <img src={logoUrl} alt="Current logo" class="max-h-10 max-w-full object-contain" />
+              <img src={logoUrl} alt="当前商城标志" class="max-h-10 max-w-full object-contain" />
             ) : (
               <span class="font-serif text-lg tracking-tight text-gray-500">{storeName}</span>
             )
@@ -889,7 +951,7 @@ const sections = [
         </div>
         {/* Carries the chosen key; the picker writes it and submits. */}
         <input type="hidden" name="logo_image_key" value={settings.logoImageKey ?? ''} data-logo-key />
-        <MediaPicker id="logo" label={settings.logoImageKey ? 'Replace logo' : 'Choose logo'} />
+        <MediaPicker id="logo" label={settings.logoImageKey ? '更换标志' : '选择标志'} />
         {
           settings.logoImageKey && (
             <button
@@ -897,20 +959,19 @@ const sections = [
               data-logo-remove
               class="rounded-md border border-gray-300 px-4 py-2 text-xs font-medium uppercase tracking-wider text-gray-700 hover:border-brand hover:text-brand"
             >
-              Remove logo
+              移除标志
             </button>
           )
         }
       </div>
       <p class="mt-3 text-xs text-gray-400">
-        Replaces the store name in the header. Removing it restores the text name. Saving
-        purges affected storefront pages; a 10-minute TTL bounds a transient purge failure.
+        标志显示在商城页首，移除后显示商城名称。
       </p>
     </form>
 
     <form method="POST" class="mb-4 rounded-lg border border-gray-200 bg-white p-4">
       <input type="hidden" name="_action" value="save_home" />
-      <p class="mb-3 text-xs uppercase tracking-widest text-gray-400">Home page</p>
+      <p class="mb-3 text-xs uppercase tracking-widest text-gray-400">商城首页</p>
       <div class="flex flex-wrap items-end gap-3">
         <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
           <span class="sr-only">What / shows</span>
@@ -918,7 +979,7 @@ const sections = [
             name="home_page"
             class="w-80 rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none"
           >
-            <option value="" selected={homeChoice === ''}>Product list (default)</option>
+            <option value="" selected={homeChoice === ''}>商品列表（默认）</option>
             {
               homePages.length > 0 && (
                 <optgroup label="Page">
@@ -966,16 +1027,13 @@ const sections = [
         )
       }
       <p class="mt-3 text-xs text-gray-400">
-        Only published pages and active products are listed. If the one you pick is later
-        unpublished or deleted, the home page falls back to the product list rather than
-        breaking. Saving purges affected storefront pages; a 10-minute TTL bounds a
-        transient purge failure.
+        可选择已发布的页面或已上架的商品。所选内容下架或删除后，首页会恢复为商品列表。
       </p>
       <button
         type="submit"
         class="mt-4 rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover"
       >
-        Save
+        保存商城首页
       </button>
     </form>
 
@@ -983,37 +1041,36 @@ const sections = [
       <input type="hidden" name="_action" value="save_announcement" />
       <div class="flex flex-wrap items-end gap-3">
         <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
-          Announcement bar
+          商城公告
           <input
             type="text"
             name="announcement"
-            value={announcement}
+            value={retained('announcement', announcement)}
             maxlength="200"
-            placeholder="e.g. Free shipping on orders over $50"
+            placeholder="例如：订单满 50 美元包邮"
             class="w-80 max-w-full rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none"
           />
         </label>
         <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
-          Link (optional)
+          公告链接（选填）
           <input
             type="text"
             name="announcement_href"
-            value={announcementHref}
-            placeholder="e.g. /categories/sale"
+            aria-invalid={invalidField === 'announcement_href' || undefined}
+            value={retained('announcement_href', announcementHref)}
+            placeholder="例如 /categories/sale"
             class="w-56 max-w-full rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none"
           />
         </label>
       </div>
       <p class="mt-3 text-xs text-gray-400">
-        Shown above the header on every storefront page. Leave the message empty to hide the
-        bar. Storefront pages are cached briefly, so a change can take about a minute to
-        appear everywhere.
+        显示在商城每页顶部，清空公告内容可隐藏公告栏。
       </p>
       <button
         type="submit"
         class="mt-4 rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover"
       >
-        Save
+        保存公告栏
       </button>
     </form>
 
@@ -1024,7 +1081,7 @@ const sections = [
         (forms always re-render converted from grams). */}
     <div class="mb-4 rounded-lg border border-gray-200 bg-white px-4 py-4">
       <a href="/admin/shipping" class="group block">
-        <p class="font-medium group-hover:text-brand">Shipping</p>
+        <p class="font-medium group-hover:text-brand">配送设置</p>
         <p class="text-xs text-gray-500">
           {effectiveShipping.enabled ? 'On' : 'Off'} ·{' '}
           {effectiveShipping.zones.length}{' '}
@@ -1036,7 +1093,7 @@ const sections = [
         <input type="hidden" name="_action" value="save_weight_unit" />
         <div class="flex flex-wrap items-end gap-3">
           <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
-            Weight unit
+            重量单位
             <select
               name="weight_unit"
               class="w-24 rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none"
@@ -1050,13 +1107,13 @@ const sections = [
           </label>
         </div>
         <p class="mt-3 text-xs text-gray-400">
-          Product and rate weights are entered in this unit; stored values are always grams.
+          商品和运费规则中的重量将按此单位输入。
         </p>
         <button
           type="submit"
           class="mt-4 rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover"
         >
-          Save
+          保存重量单位
         </button>
       </form>
     </div>
@@ -1065,7 +1122,7 @@ const sections = [
         card is one token field, and nothing label-related renders anywhere else
         until the token exists. */}
     <div class="mb-4 rounded-lg border border-gray-200 bg-white px-4 py-4">
-      <p class="font-medium">Shipping labels (Shippo)</p>
+      <p class="font-medium">物流面单（Shippo）</p>
       <p class="mt-1 text-xs text-gray-500">
         Buy carrier labels from the order page using the recorded address and weight — tracking
         is filled in and the shipped email sent automatically. A
@@ -1076,7 +1133,7 @@ const sections = [
         <SecretField name="shippo_api_key" label="API token" hint="shippo_live_… or shippo_test_…" storedInD1={inD1('shippo_api_key')} vault={vault} />
         {vault && (
           <button type="submit" class="mt-1 rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover">
-            Save
+            保存配送标签
           </button>
         )}
       </form>
@@ -1116,7 +1173,7 @@ const sections = [
                 </form>
               ) : (
                 <span class="shrink-0 text-xs uppercase tracking-widest text-gray-400">
-                  Unavailable
+                  暂不可用
                 </span>
               )
             }
@@ -1127,17 +1184,16 @@ const sections = [
   </section>
 
   {/* ── Images (runtime delivery selector) ───────────────────────────────── */}
-  <section id="images" class="mt-10 scroll-mt-16">
-    <h2 class="mb-2 text-lg font-bold">Images</h2>
+  <section id="images" data-default-panel={activePanel === 'images' || undefined} class="scroll-mt-20">
+    <h2 class="mb-2 text-lg font-bold">商品图片</h2>
     <p class="mb-4 text-sm text-gray-500">
-      Choose how product images are delivered. This affects existing and new uploads without
-      changing the files stored in R2.
+      选择已有商品和新上传商品的图片显示方式。
     </p>
 
     <form method="POST" class="mb-10 rounded-lg border border-gray-200 bg-white p-4">
       <input type="hidden" name="_action" value="set_image_delivery" />
       <fieldset class="space-y-3">
-        <legend class="sr-only">Image delivery</legend>
+        <legend class="sr-only">图片显示方式</legend>
         <label class="flex cursor-pointer items-start gap-3 rounded-md border border-line p-3">
           <input
             type="radio"
@@ -1147,9 +1203,9 @@ const sections = [
             class="mt-1 accent-brand"
           />
           <span>
-            <span class="block font-medium">Original images</span>
+            <span class="block font-medium">使用原图</span>
             <span class="block text-xs text-gray-500">
-              Serve uploaded files unchanged. No transformation usage or additional setup.
+              直接显示上传的原始图片。
             </span>
           </span>
         </label>
@@ -1170,22 +1226,21 @@ const sections = [
           />
           <span>
             <span class="block font-medium">
-              Cloudflare on-demand
+              Cloudflare 按需优化
               {!onDemandImagesReady && (
                 <span class="ml-2 text-xs uppercase tracking-widest text-amber-700">
-                  Unavailable
+                  暂不可用
                 </span>
               )}
             </span>
             <span class={onDemandImagesReady ? 'block text-xs text-gray-500' : 'block text-xs text-amber-700'}>
               {onDemandImagesReady
-                ? 'Responsive AVIF/WebP delivery with automatic format negotiation and original-image fallback.'
-                : 'Connect an HTTPS R2 custom domain, set IMAGE_BASE_URL, and enable Transformations for the storefront zone.'}
+                ? '根据设备尺寸和浏览器能力提供 AVIF 或 WebP 图片，支持回退到原图。'
+                : '请连接 R2 HTTPS 自定义域名，配置 IMAGE_BASE_URL，并在商城域名启用图片转换。'}
             </span>
             {onDemandImagesReady && (
               <span class="mt-1 block text-xs text-amber-700">
-                Uses your Cloudflare Image Transformations quota. Each unique source-and-parameter
-                combination counts as a unique transformation.
+                按需优化会使用 Cloudflare 图片转换配额。
               </span>
             )}
           </span>
@@ -1197,72 +1252,45 @@ const sections = [
           type="submit"
           class="rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover"
         >
-          Save image delivery
+          保存图片交付
         </button>
         <p class="text-xs text-gray-400">
-          Saving purges affected public pages; a 10-minute TTL bounds a transient purge failure.
+          保存后，商城会更新受影响页面的缓存。
         </p>
       </div>
       <p class="mt-3 text-xs text-gray-400">
-        This controls delivery. <strong class="font-medium text-gray-500">Optimize images on upload</strong>
-        in General is a separate option that changes newly stored source files.
+        上传时的图片优化可在商城设置中单独管理。
       </p>
     </form>
   </section>
 
   {/* ── Payments (keys + config grouped per method) ──────────────────────── */}
-  <section id="payments" class="mt-10 scroll-mt-16">
+  <section id="payments" data-default-panel={activePanel === 'payments' || undefined} class="scroll-mt-20">
     <p class="mb-4"><a class="text-brand underline" href="/admin/payments?tab=binance">交易对账 · 币安 USDT / USDC 收款核验</a></p>
-    <h2 class="mb-2 text-lg font-bold">Payments</h2>
+    <h2 class="mb-2 text-lg font-bold">收款设置</h2>
     <p class="mb-4 text-sm text-gray-500">
-      Each method's config and keys are grouped together below. A method goes live once its key
-      (and, for Lightning, its node URL) is set; Demo is always available. Keys are stored
-      encrypted in D1 — write-only, never shown again.
+      查看买家当前可选的支付方式，并管理各渠道的收款配置。
     </p>
 
     {
       !vault && (
         <p class="mb-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-          Keys are encrypted under a <code>SECRETS_KEK</code> Worker secret, which isn't set — so the
-          key fields are disabled and only Demo can take orders. Set it
-          (<code>openssl rand -base64 32 | wrangler secret put SECRETS_KEK</code>), then redeploy.
+          支付密钥存储尚未启用。请在 Worker 中设置 <code>SECRETS_KEK</code> 后再填写需要加密保存的密钥。
         </p>
       )
     }
 
-    {/* Store-wide default rail */}
-    <form method="POST" class="mb-6 rounded-lg border border-gray-200 bg-white p-4">
-      <input type="hidden" name="_action" value="save_default" />
-      <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
-        Default rail
-        <select
-          name="payment_provider"
-          class="w-48 rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none"
-        >
-          {
-            pmRows.map((row) => (
-              <option
-                value={row.m}
-                selected={payments.provider === row.m}
-                disabled={!row.enabled}
-              >
-                {row.label}{row.enabled ? '' : ' — unavailable'}
-              </option>
-            ))
-          }
-        </select>
-      </label>
-      <p class="mt-3 text-xs text-gray-400">
-        The enabled, configured method offered first at checkout.
-      </p>
-      <button
-        type="submit"
-        disabled={!pmRows.some((row) => row.enabled)}
-        class="mt-4 rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover disabled:cursor-not-allowed disabled:bg-gray-300"
-      >
-        Save
-      </button>
-    </form>
+    <div class="mb-6 rounded-lg border border-gray-200 bg-white p-4">
+      <h3 class="mb-2 font-medium">结账页支付顺序</h3>
+      {availableCheckoutMethods.length ? (
+        <ol class="flex flex-wrap gap-2" aria-label="当前买家可选的支付方式">
+          {availableCheckoutMethods.map((method, index) => (
+            <li class="rounded-md bg-gray-50 px-3 py-2 text-sm">{index + 1}. {pmMap[method].label}</li>
+          ))}
+        </ol>
+      ) : <p class="text-sm text-amber-700">当前没有可用的收款方式。</p>}
+      <p class="mt-2 text-xs text-gray-500">系统依次检查 Waffo、USDT、USDC，仅显示已配置且已启用的渠道。</p>
+    </div>
 
     <div class="space-y-4">
       {/* Waffo Pancake */}
@@ -1282,213 +1310,18 @@ const sections = [
         </p>
       </div>
 
-      {/* Card (Stripe) */}
-      <div class="rounded-lg border border-gray-200 bg-white p-4">
-        <div class="mb-3 flex items-center justify-between gap-3">
-          <div>
-            <p class="font-medium">Card (Stripe)</p>
-            <p class={pmMap.stripe.installed ? 'text-xs text-gray-500' : 'text-xs text-amber-700'}>
-              {pmMap.stripe.installed ? 'Live' : 'Add both Stripe keys to go live'}
-            </p>
-          </div>
-          {pmMap.stripe.installed && <MethodToggle method="stripe" enabled={pmMap.stripe.enabled} label="Card (Stripe)" />}
-        </div>
-        <form method="POST" class="space-y-3 border-t border-gray-100 pt-3">
-          <input type="hidden" name="_action" value="save_stripe" />
-          <SecretField name="stripe_secret_key" label="Secret key" hint="sk_live_… or sk_test_…" storedInD1={inD1('stripe_secret_key')} vault={vault} />
-          <SecretField name="stripe_webhook_secret" label="Webhook signing secret" hint="whsec_…" storedInD1={inD1('stripe_webhook_secret')} vault={vault} />
-          {vault && (
-            <button type="submit" class="mt-1 rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover">
-              Save
-            </button>
-          )}
-        </form>
-      </div>
-
-      {/* Lightning */}
-      <div class="rounded-lg border border-gray-200 bg-white p-4">
-        <div class="mb-3 flex items-center justify-between gap-3">
-          <div>
-            <p class="font-medium">Lightning</p>
-            <p class={pmMap.lightning.installed ? 'text-xs text-gray-500' : 'text-xs text-amber-700'}>
-              {pmMap.lightning.installed ? 'Live' : 'Pick a node, set its URL + key to go live'}
-            </p>
-          </div>
-          {pmMap.lightning.installed && <MethodToggle method="lightning" enabled={pmMap.lightning.enabled} label="Lightning" />}
-        </div>
-        <form method="POST" class="space-y-3 border-t border-gray-100 pt-3">
-          <input type="hidden" name="_action" value="save_lightning" />
-          <label class="flex w-fit flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
-            Backend
-            <select name="lightning_backend" data-lightning-backend class="w-40 rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none">
-              <option value="phoenixd" selected={payments.lightningBackend === 'phoenixd'}>phoenixd</option>
-              <option value="lnbits" selected={payments.lightningBackend === 'lnbits'}>LNbits</option>
-            </select>
-          </label>
-
-          <div
-            data-lightning-when="lnbits"
-            hidden={payments.lightningBackend !== 'lnbits'}
-            class="space-y-3 rounded-md border border-gray-100 bg-gray-50 p-3"
-          >
-            <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
-              LNbits URL
-              <input type="url" name="lnbits_url" value={payments.lnbitsUrl} required={payments.lightningBackend === 'lnbits'} data-lightning-required-when="lnbits" placeholder="https://lnbits.example.com" class="w-64 max-w-full rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none" />
-            </label>
-            <SecretField name="lnbits_api_key" label="LNbits invoice/read key" hint="invoice/read key (not admin)" storedInD1={inD1('lnbits_api_key')} vault={vault} required={payments.lightningBackend === 'lnbits'} requiredWhen="lnbits" />
-          </div>
-
-          <div
-            data-lightning-when="phoenixd"
-            hidden={payments.lightningBackend !== 'phoenixd'}
-            class="space-y-3 rounded-md border border-gray-100 bg-gray-50 p-3"
-          >
-            <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
-              phoenixd URL
-              <input type="url" name="phoenixd_url" value={payments.phoenixdUrl} required={payments.lightningBackend === 'phoenixd'} data-lightning-required-when="phoenixd" placeholder="https://ln.example.com" class="w-64 max-w-full rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none" />
-            </label>
-            <SecretField name="phoenixd_password" label="phoenixd password" hint="http-password-limited-access" storedInD1={inD1('phoenixd_password')} vault={vault} required={payments.lightningBackend === 'phoenixd'} requiredWhen="phoenixd" />
-          </div>
-          {vault && (
-            <button type="submit" class="mt-1 rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover">
-              Save
-            </button>
-          )}
-        </form>
-      </div>
-
-      {/* Bitcoin (OpenNode) */}
-      <div class="rounded-lg border border-gray-200 bg-white p-4">
-        <div class="mb-3 flex items-center justify-between gap-3">
-          <div>
-            <p class="font-medium">Bitcoin (OpenNode)</p>
-            <p class={pmMap.opennode.installed ? 'text-xs text-gray-500' : 'text-xs text-amber-700'}>
-              {pmMap.opennode.installed ? 'Live' : 'Add the API key to go live'}
-            </p>
-          </div>
-          {pmMap.opennode.installed && <MethodToggle method="opennode" enabled={pmMap.opennode.enabled} label="Bitcoin (OpenNode)" />}
-        </div>
-        <form method="POST" class="space-y-3 border-t border-gray-100 pt-3">
-          <input type="hidden" name="_action" value="save_opennode" />
-          <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
-            API URL
-            <input type="url" name="opennode_api_url" value={payments.opennodeApiUrl} placeholder="(blank = live)" class="w-64 max-w-full rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none" />
-          </label>
-          <SecretField name="opennode_api_key" label="API key" hint="from the OpenNode dashboard" storedInD1={inD1('opennode_api_key')} vault={vault} />
-          <button type="submit" class="mt-1 rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover">
-            Save
-          </button>
-        </form>
-      </div>
-
-      {/* Alipay direct */}
-      <div class="rounded-lg border border-gray-200 bg-white p-4">
-        <div class="mb-3 flex items-center justify-between gap-3">
-          <div>
-            <p class="font-medium">Alipay direct</p>
-            <p class={pmMap.alipay.installed ? 'text-xs text-gray-500' : 'text-xs text-amber-700'}>
-              {pmMap.alipay.installed ? 'Live' : 'Add an Alipay payment URL to go live'}
-            </p>
-          </div>
-          {pmMap.alipay.installed && <MethodToggle method="alipay" enabled={pmMap.alipay.enabled} label="Alipay direct" />}
-        </div>
-        <form method="POST" class="space-y-3 border-t border-gray-100 pt-3">
-          <input type="hidden" name="_action" value="save_direct_wallets" />
-          <input type="hidden" name="wechatpay_payment_url" value={payments.wechatpayPaymentUrl} />
-          {savedStablecoinProfiles.map((profile, index) => (
-            <>
-              <input type="hidden" name="stablecoin_row" value={`alipay-${index}`} />
-              <input type="hidden" name={`stablecoin_id:alipay-${index}`} value={profile.id} />
-              <input type="hidden" name={`stablecoin_token:alipay-${index}`} value={profile.token} />
-              <input type="hidden" name={`stablecoin_label:alipay-${index}`} value={profile.label} />
-              <input type="hidden" name={`stablecoin_kind:alipay-${index}`} value={profile.kind} />
-              <input type="hidden" name={`stablecoin_receive:alipay-${index}`} value={profile.receiveAddress} />
-              <input type="hidden" name={`stablecoin_endpoint:alipay-${index}`} value={profile.endpoint} />
-              <input type="hidden" name={`stablecoin_token_address:alipay-${index}`} value={profile.tokenAddress} />
-              <input type="hidden" name={`stablecoin_decimals:alipay-${index}`} value={String(profile.decimals)} />
-              <input type="hidden" name={`stablecoin_confirmations:alipay-${index}`} value={String(profile.confirmations)} />
-              <input type="hidden" name={`stablecoin_enabled:alipay-${index}`} value={profile.enabled ? '1' : '0'} />
-            </>
-          ))}
-          <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
-            Alipay payment URL
-            <input
-              type="url"
-              name="alipay_payment_url"
-              value={payments.alipayPaymentUrl}
-              placeholder="https://qr.alipay.com/..."
-              class="w-96 max-w-full rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none"
-            />
-          </label>
-          <p class="text-xs text-gray-500">
-            Buyers scan/open this link, pay the order total, then submit their payment reference on your checkout page.
-          </p>
-          <button type="submit" class="mt-1 rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover">
-            Save
-          </button>
-        </form>
-      </div>
-
-      {/* WeChat Pay direct */}
-      <div class="rounded-lg border border-gray-200 bg-white p-4">
-        <div class="mb-3 flex items-center justify-between gap-3">
-          <div>
-            <p class="font-medium">WeChat Pay direct</p>
-            <p class={pmMap.wechatpay.installed ? 'text-xs text-gray-500' : 'text-xs text-amber-700'}>
-              {pmMap.wechatpay.installed ? 'Live' : 'Add a WeChat Pay payment URL to go live'}
-            </p>
-          </div>
-          {pmMap.wechatpay.installed && <MethodToggle method="wechatpay" enabled={pmMap.wechatpay.enabled} label="WeChat Pay direct" />}
-        </div>
-        <form method="POST" class="space-y-3 border-t border-gray-100 pt-3">
-          <input type="hidden" name="_action" value="save_direct_wallets" />
-          <input type="hidden" name="alipay_payment_url" value={payments.alipayPaymentUrl} />
-          {savedStablecoinProfiles.map((profile, index) => (
-            <>
-              <input type="hidden" name="stablecoin_row" value={`wechatpay-${index}`} />
-              <input type="hidden" name={`stablecoin_id:wechatpay-${index}`} value={profile.id} />
-              <input type="hidden" name={`stablecoin_token:wechatpay-${index}`} value={profile.token} />
-              <input type="hidden" name={`stablecoin_label:wechatpay-${index}`} value={profile.label} />
-              <input type="hidden" name={`stablecoin_kind:wechatpay-${index}`} value={profile.kind} />
-              <input type="hidden" name={`stablecoin_receive:wechatpay-${index}`} value={profile.receiveAddress} />
-              <input type="hidden" name={`stablecoin_endpoint:wechatpay-${index}`} value={profile.endpoint} />
-              <input type="hidden" name={`stablecoin_token_address:wechatpay-${index}`} value={profile.tokenAddress} />
-              <input type="hidden" name={`stablecoin_decimals:wechatpay-${index}`} value={String(profile.decimals)} />
-              <input type="hidden" name={`stablecoin_confirmations:wechatpay-${index}`} value={String(profile.confirmations)} />
-              <input type="hidden" name={`stablecoin_enabled:wechatpay-${index}`} value={profile.enabled ? '1' : '0'} />
-            </>
-          ))}
-          <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
-            WeChat Pay payment URL
-            <input
-              type="url"
-              name="wechatpay_payment_url"
-              value={payments.wechatpayPaymentUrl}
-              placeholder="weixin://wxpay/... or https://..."
-              class="w-96 max-w-full rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none"
-            />
-          </label>
-          <p class="text-xs text-gray-500">
-            Buyers scan/open this link, pay the order total, then submit their payment reference on your checkout page.
-          </p>
-          <button type="submit" class="mt-1 rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover">
-            Save
-          </button>
-        </form>
-      </div>
-
       {/* Stablecoin direct */}
       <div class="rounded-lg border border-gray-200 bg-white p-4">
         <div class="mb-3 flex items-center justify-between gap-3">
           <div>
-            <p class="font-medium">USDC / USDT direct</p>
+            <p class="font-medium">USDC / USDT 直收</p>
             <p class={stablecoinInstalled ? 'text-xs text-gray-500' : 'text-xs text-amber-700'}>
-              {stablecoinInstalled ? 'Live' : 'Add at least one enabled token, network, address, endpoint, and token contract'}
+              {stablecoinInstalled ? '已配置' : 'Add at least one enabled token, network, address, endpoint, and token contract'}
             </p>
           </div>
           <div class="flex items-center gap-3">
-            {pmMap.usdt.installed && <MethodToggle method="usdt" enabled={pmMap.usdt.enabled} label="USDT direct" />}
-            {pmMap.usdc.installed && <MethodToggle method="usdc" enabled={pmMap.usdc.enabled} label="USDC direct" />}
+            {pmMap.usdt.installed && <MethodToggle method="usdt" enabled={pmMap.usdt.enabled} label="USDT 直收" />}
+            {pmMap.usdc.installed && <MethodToggle method="usdc" enabled={pmMap.usdc.enabled} label="USDC 直收" />}
           </div>
         </div>
         <form
@@ -1500,18 +1333,17 @@ const sections = [
           data-stablecoin-presets={stablecoinPresetsJson}
         >
           <input type="hidden" name="_action" value="save_direct_wallets" />
-          <input type="hidden" name="alipay_payment_url" value={payments.alipayPaymentUrl} />
-          <input type="hidden" name="wechatpay_payment_url" value={payments.wechatpayPaymentUrl} />
+          <input type="hidden" name="networks_revision" value={retained('networks_revision', networksRevision)} />
           <div class="flex flex-wrap items-center justify-between gap-2">
             <p class="text-xs text-gray-500">
-              Saved receiving addresses. Add one row per buyer-selectable USDC or USDT network.
+              为买家可选的每个 USDC 或 USDT 网络填写一条收款地址。
             </p>
             <div class="flex flex-wrap gap-2">
               <button type="button" data-stablecoin-add="usdc" class="rounded-md border border-gray-300 px-3 py-2 text-xs font-medium uppercase tracking-wider text-gray-700 hover:bg-gray-50">
-                Add USDC address
+                添加 USDC 地址
               </button>
               <button type="button" data-stablecoin-add="usdt" class="rounded-md border border-gray-300 px-3 py-2 text-xs font-medium uppercase tracking-wider text-gray-700 hover:bg-gray-50">
-                Add USDT address
+                添加 USDT 地址
               </button>
             </div>
           </div>
@@ -1525,14 +1357,14 @@ const sections = [
                 <div class="flex flex-wrap items-start justify-between gap-3 border-b border-gray-200 pb-3">
                   <div class="min-w-0">
                     <p class="text-sm font-medium text-gray-900" data-stablecoin-summary>
-                      {profile.token.toUpperCase()} / {profile.label || 'New network'} / {profile.kind.toUpperCase()}
+                      {profile.token.toUpperCase()} / {profile.label || '新网络'} / {profile.kind.toUpperCase()}
                     </p>
                     <p class="max-w-full truncate font-mono text-xs text-gray-500" data-stablecoin-address-summary>
-                      {profile.receiveAddress || 'No receiving address yet'}
+                      {profile.receiveAddress || '尚未填写收款地址'}
                     </p>
                   </div>
                   <button type="button" data-stablecoin-delete class="rounded-md border border-red-200 px-3 py-2 text-xs font-medium uppercase tracking-wider text-red-700 hover:bg-red-50">
-                    Delete
+                    删除
                   </button>
                 </div>
                 <div class="grid gap-3 sm:grid-cols-[7rem_11rem_8rem_1fr_5rem]">
@@ -1622,41 +1454,198 @@ const sections = [
             </p>
           </div>
           <button type="submit" class="mt-1 rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover">
-            Save
+            保存稳定币收款设置
           </button>
         </form>
       </div>
 
-      {/* Demo */}
+      <details open={Boolean(failedAction && ['save_stripe', 'save_lightning', 'save_opennode', 'save_alipay', 'save_wechatpay'].includes(String(failedAction)))} class="rounded-lg border border-gray-200 bg-white p-4">
+        <summary class="cursor-pointer font-medium">历史渠道设置</summary>
+        <p class="my-3 text-xs text-gray-500">这些渠道用于维护历史配置。当前商城结账使用上方列出的渠道。</p>
+        <div class="space-y-4">
+      {/* 银行卡（Stripe） */}
       <div class="rounded-lg border border-gray-200 bg-white p-4">
-        <div class="flex items-center justify-between gap-3">
+        <div class="mb-3 flex items-center justify-between gap-3">
           <div>
-            <p class="font-medium">Demo checkout</p>
-            <p class="text-xs text-gray-500">
-              Always available — reserves stock and places a real, demo-tagged order (no charge).
+            <p class="font-medium">银行卡（Stripe）</p>
+            <p class={pmMap.stripe.installed ? 'text-xs text-gray-500' : 'text-xs text-amber-700'}>
+              {pmMap.stripe.installed ? '已配置' : '请填写 Stripe API 密钥和回调密钥'}
             </p>
           </div>
-          <MethodToggle method="demo" enabled={pmMap.demo.enabled} label="Demo checkout" />
+          {pmMap.stripe.installed && <MethodToggle method="stripe" enabled={pmMap.stripe.enabled} label="银行卡（Stripe）" />}
         </div>
+        <form method="POST" class="space-y-3 border-t border-gray-100 pt-3">
+          <input type="hidden" name="_action" value="save_stripe" />
+          <SecretField name="stripe_secret_key" label="私钥" hint="sk_live_… or sk_test_…" storedInD1={inD1('stripe_secret_key')} vault={vault} />
+          <SecretField name="stripe_webhook_secret" label="回调签名密钥" hint="whsec_…" storedInD1={inD1('stripe_webhook_secret')} vault={vault} />
+          {vault && (
+            <button type="submit" class="mt-1 rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover">
+              保存 Stripe 设置
+            </button>
+          )}
+        </form>
       </div>
+
+      {/* Lightning */}
+      <div class="rounded-lg border border-gray-200 bg-white p-4">
+        <div class="mb-3 flex items-center justify-between gap-3">
+          <div>
+            <p class="font-medium">Lightning</p>
+            <p class={pmMap.lightning.installed ? 'text-xs text-gray-500' : 'text-xs text-amber-700'}>
+              {pmMap.lightning.installed ? '已配置' : '请选择节点并填写服务地址和密钥'}
+            </p>
+          </div>
+          {pmMap.lightning.installed && <MethodToggle method="lightning" enabled={pmMap.lightning.enabled} label="Lightning" />}
+        </div>
+        <form method="POST" class="space-y-3 border-t border-gray-100 pt-3">
+          <input type="hidden" name="_action" value="save_lightning" />
+          <label class="flex w-fit flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
+            节点类型
+            <select name="lightning_backend" data-lightning-backend class="w-40 rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none">
+              <option value="phoenixd" selected={payments.lightningBackend === 'phoenixd'}>phoenixd</option>
+              <option value="lnbits" selected={payments.lightningBackend === 'lnbits'}>LNbits</option>
+            </select>
+          </label>
+
+          <div
+            data-lightning-when="lnbits"
+            hidden={payments.lightningBackend !== 'lnbits'}
+            class="space-y-3 rounded-md border border-gray-100 bg-gray-50 p-3"
+          >
+            <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
+              LNbits URL
+              <input type="url" name="lnbits_url" value={retained('lnbits_url', payments.lnbitsUrl)} required={payments.lightningBackend === 'lnbits'} data-lightning-required-when="lnbits" placeholder="https://lnbits.example.com" class="w-64 max-w-full rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none" />
+            </label>
+            <SecretField name="lnbits_api_key" label="LNbits invoice/read key" hint="invoice/read key (not admin)" storedInD1={inD1('lnbits_api_key')} vault={vault} required={payments.lightningBackend === 'lnbits'} requiredWhen="lnbits" />
+          </div>
+
+          <div
+            data-lightning-when="phoenixd"
+            hidden={payments.lightningBackend !== 'phoenixd'}
+            class="space-y-3 rounded-md border border-gray-100 bg-gray-50 p-3"
+          >
+            <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
+              phoenixd URL
+              <input type="url" name="phoenixd_url" value={retained('phoenixd_url', payments.phoenixdUrl)} required={payments.lightningBackend === 'phoenixd'} data-lightning-required-when="phoenixd" placeholder="https://ln.example.com" class="w-64 max-w-full rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none" />
+            </label>
+            <SecretField name="phoenixd_password" label="phoenixd password" hint="http-password-limited-access" storedInD1={inD1('phoenixd_password')} vault={vault} required={payments.lightningBackend === 'phoenixd'} requiredWhen="phoenixd" />
+          </div>
+          {vault && (
+            <button type="submit" class="mt-1 rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover">
+              保存闪电网络设置
+            </button>
+          )}
+        </form>
+      </div>
+
+      {/* Bitcoin (OpenNode) */}
+      <div class="rounded-lg border border-gray-200 bg-white p-4">
+        <div class="mb-3 flex items-center justify-between gap-3">
+          <div>
+            <p class="font-medium">Bitcoin (OpenNode)</p>
+            <p class={pmMap.opennode.installed ? 'text-xs text-gray-500' : 'text-xs text-amber-700'}>
+              {pmMap.opennode.installed ? '已配置' : 'Add the API key to go live'}
+            </p>
+          </div>
+          {pmMap.opennode.installed && <MethodToggle method="opennode" enabled={pmMap.opennode.enabled} label="Bitcoin (OpenNode)" />}
+        </div>
+        <form method="POST" class="space-y-3 border-t border-gray-100 pt-3">
+          <input type="hidden" name="_action" value="save_opennode" />
+          <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
+            API URL
+            <input type="url" name="opennode_api_url" value={retained('opennode_api_url', payments.opennodeApiUrl)} placeholder="(blank = live)" class="w-64 max-w-full rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none" />
+          </label>
+          <SecretField name="opennode_api_key" label="API key" hint="from the OpenNode dashboard" storedInD1={inD1('opennode_api_key')} vault={vault} />
+          <button type="submit" class="mt-1 rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover">
+            保存 OpenNode 设置
+          </button>
+        </form>
+      </div>
+
+      {/* 支付宝直收 */}
+      <div class="rounded-lg border border-gray-200 bg-white p-4">
+        <div class="mb-3 flex items-center justify-between gap-3">
+          <div>
+            <p class="font-medium">支付宝直收</p>
+            <p class={pmMap.alipay.installed ? 'text-xs text-gray-500' : 'text-xs text-amber-700'}>
+              {pmMap.alipay.installed ? '已配置' : 'Add an 支付宝收款链接 to go live'}
+            </p>
+          </div>
+          {pmMap.alipay.installed && <MethodToggle method="alipay" enabled={pmMap.alipay.enabled} label="支付宝直收" />}
+        </div>
+        <form method="POST" class="space-y-3 border-t border-gray-100 pt-3">
+          <input type="hidden" name="_action" value="save_alipay" />
+          <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
+            支付宝收款链接
+            <input
+              type="url"
+              name="alipay_payment_url"
+              aria-invalid={invalidField === 'alipay_payment_url' || undefined}
+              value={retained('alipay_payment_url', payments.alipayPaymentUrl)}
+              placeholder="https://qr.alipay.com/..."
+              class="w-96 max-w-full rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none"
+            />
+          </label>
+          <p class="text-xs text-gray-500">
+            买家打开此链接付款后，在商城结账页提交支付凭证。
+          </p>
+          <button type="submit" class="mt-1 rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover">
+            保存支付宝设置
+          </button>
+        </form>
+      </div>
+
+      {/* 微信支付直收 */}
+      <div class="rounded-lg border border-gray-200 bg-white p-4">
+        <div class="mb-3 flex items-center justify-between gap-3">
+          <div>
+            <p class="font-medium">微信支付直收</p>
+            <p class={pmMap.wechatpay.installed ? 'text-xs text-gray-500' : 'text-xs text-amber-700'}>
+              {pmMap.wechatpay.installed ? '已配置' : 'Add a 微信收款链接 to go live'}
+            </p>
+          </div>
+          {pmMap.wechatpay.installed && <MethodToggle method="wechatpay" enabled={pmMap.wechatpay.enabled} label="微信支付直收" />}
+        </div>
+        <form method="POST" class="space-y-3 border-t border-gray-100 pt-3">
+          <input type="hidden" name="_action" value="save_wechatpay" />
+          <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
+            微信收款链接
+            <input
+              type="url"
+              name="wechatpay_payment_url"
+              aria-invalid={invalidField === 'wechatpay_payment_url' || undefined}
+              value={retained('wechatpay_payment_url', payments.wechatpayPaymentUrl)}
+              placeholder="weixin://wxpay/... or https://..."
+              class="w-96 max-w-full rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none"
+            />
+          </label>
+          <p class="text-xs text-gray-500">
+            买家打开此链接付款后，在商城结账页提交支付凭证。
+          </p>
+          <button type="submit" class="mt-1 rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover">
+            保存微信支付设置
+          </button>
+        </form>
+      </div>
+
+        </div>
+      </details>
+
     </div>
   </section>
 
 
   {/* ── Email (runtime config + vault key) ───────────────────────────────── */}
-  <section id="email" class="mt-10 scroll-mt-16">
+  <section id="email" data-default-panel={activePanel === 'email' || undefined} class="scroll-mt-20">
     {recentEmailFailure && <div role="alert" class="mb-4 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
       <p class="font-semibold">订单邮件发送失败</p>
       <p class="mt-1">{emailDeliveryError(recentEmailFailure.last_error)}</p>
       <p class="mt-2">新订单提醒邮箱接收已付款订单通知；客户登录邮件发送登录链接，两者都依赖有效的发件配置。</p>
       <a href="https://resend.com/domains" target="_blank" rel="noopener noreferrer" class="mt-2 inline-block underline">打开 Resend 域名验证</a>
     </div>}
-    <h2 class="mb-2 text-lg font-bold">Email</h2>
+    <h2 class="mb-2 text-lg font-bold">邮箱设置</h2>
     <p class="mb-4 text-sm text-gray-500">
-      Order-confirmation and customer-login email. <strong>Resend</strong> works on the Workers
-      free plan; <strong>Cloudflare</strong> uses the <code>send_email</code> binding (paid plan).
-      Sending to real customers needs a verified sender domain. Off or unconfigured = no-op (the
-      on-page order confirmation still shows).
+      订单确认、店主提醒和客户登录邮件使用同一发件配置。使用 Resend 时，请先验证发件域名。
     </p>
 
     <form method="POST" class="mb-4 space-y-4 rounded-lg border border-gray-200 bg-white p-4">
@@ -1666,22 +1655,22 @@ const sections = [
           type="checkbox"
           name="email_enabled"
           value="1"
-          checked={email.enabled && selectedEmailReady}
-          disabled={email.provider === 'cloudflare' && !emailBindingReady}
+          checked={email.enabled && (failedAction === 'save_email' || selectedEmailReady)}
           class="size-4"
         />
-        <span class="font-medium">Send email</span>
+        <span class="font-medium">启用邮件发送</span>
         {
           email.provider === 'cloudflare' && !emailBindingReady && (
-            <span class="text-xs uppercase tracking-widest text-gray-400">Unavailable</span>
+            <span class="text-xs uppercase tracking-widest text-gray-400">暂不可用</span>
           )
         }
       </label>
       <div class="flex flex-wrap gap-4">
         <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
-          Provider
+          邮件服务商
           <select
             name="email_provider"
+            aria-invalid={invalidField === 'email_provider' || undefined}
             data-email-provider
             class="w-64 rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none"
           >
@@ -1691,22 +1680,23 @@ const sections = [
               selected={email.provider === 'cloudflare'}
               disabled={!emailBindingReady && email.provider !== 'cloudflare'}
             >
-              Cloudflare — {emailBindingReady ? 'Workers Paid plan' : 'unavailable (EMAIL binding missing)'}
+              Cloudflare — {emailBindingReady ? 'Workers 付费套餐' : '缺少 EMAIL 绑定'}
             </option>
           </select>
         </label>
         <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
-          From address
+          发件邮箱
           <input
             type="email"
             name="email_from"
+            aria-invalid={invalidField === 'email_from' || undefined}
             value={email.from}
             placeholder={email.fromPlaceholder}
             class="w-64 rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none"
           />
         </label>
         <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
-          From name
+          发件人名称
           <input
             type="text"
             name="email_from_name"
@@ -1720,15 +1710,15 @@ const sections = [
       <div class="space-y-2" data-email-recipients>
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <p class="text-xs uppercase tracking-widest text-gray-400">New-order alert emails</p>
-            <p class="text-xs text-gray-400">Add, edit, or remove owner notification recipients. Blank list = off.</p>
+            <p class="text-xs uppercase tracking-widest text-gray-400">新订单提醒邮箱</p>
+            <p class="text-xs text-gray-400">订单付款后，下列邮箱会收到提醒。留空可关闭提醒。</p>
           </div>
           <button
             type="button"
             data-email-recipient-add
             class="rounded-md border border-line px-3 py-2 text-xs font-medium uppercase tracking-wider text-gray-700 hover:border-brand hover:text-brand"
           >
-            Add email
+            添加邮箱
           </button>
         </div>
         <div class="space-y-2" data-email-recipient-list>
@@ -1737,7 +1727,8 @@ const sections = [
               <div class="flex flex-wrap items-center gap-2" data-email-recipient-row>
                 <input
                   type="email"
-                  name="email_notify_to"
+                  name="email_notify_to" aria-label="新订单提醒邮箱"
+                  aria-invalid={invalidField === 'email_notify_to' || undefined}
                   value={recipient}
                   placeholder={email.notifyPlaceholder}
                   class="w-72 max-w-full rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none"
@@ -1747,7 +1738,7 @@ const sections = [
                   data-email-recipient-remove
                   class="rounded-md border border-line px-3 py-2 text-xs font-medium uppercase tracking-wider text-gray-700 hover:border-red-400 hover:text-red-600"
                 >
-                  Delete
+                  删除
                 </button>
               </div>
             ))
@@ -1755,26 +1746,33 @@ const sections = [
         </div>
       </div>
 
+      <noscript>
+        <label class="block text-sm">新增提醒邮箱（多个地址可用逗号分隔）
+          <input type="text" name="email_notify_to" class="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2" />
+        </label>
+      </noscript>
+
       <label class="flex max-w-md flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
         管理员找回邮箱
         <input
           type="email"
           name="admin_recovery_email"
-          value={settings.adminRecoveryEmail ?? email.notifyRecipients[0] ?? ''}
+          aria-invalid={invalidField === 'admin_recovery_email' || undefined}
+          value={retained('admin_recovery_email', settings.adminRecoveryEmail ?? '')}
           placeholder="you@example.com"
           class="w-72 max-w-full rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none"
         />
-        <span class="normal-case tracking-normal">接收后台密码重置链接；未单独设置时，自动使用第一条新订单提醒邮箱。</span>
+        <span class="normal-case tracking-normal">接收后台密码重置链接。未单独设置时，自动使用第一条新订单提醒邮箱。</span>
       </label>
 
       {/* Resend API key — shown only for the Resend provider. JS toggles it live as
           the dropdown changes; the SSR `hidden` reflects the saved provider. */}
-      <div data-email-when="resend" hidden={email.provider !== 'resend'}>
+      <div data-email-when="resend">
         <SecretField name="resend_api_key" label="Resend API key" hint="re_…" storedInD1={resendStoredInD1} vault={vault} />
       </div>
 
       {/* Cloudflare note — paid-plan requirement (+ binding warning if not wired). */}
-      <div data-email-when="cloudflare" hidden={email.provider !== 'cloudflare'}>
+      <div data-email-when="cloudflare">
         <p class={`rounded-md border px-3 py-2 text-xs ${emailBindingReady ? 'border-gray-200 bg-gray-50 text-gray-600' : 'border-amber-200 bg-amber-50 text-amber-800'}`}>
           Cloudflare email requires a <strong>Workers Paid plan</strong> and an onboarded sender domain
           (<code>wrangler email sending enable &lt;domain&gt;</code>).
@@ -1791,17 +1789,17 @@ const sections = [
         type="submit"
         class="rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover"
       >
-        Save
+        保存邮箱设置
       </button>
     </form>
 
     {/* Send a test email using the SAVED config (save first, then test). Posts to its
         own endpoint, so the section-save handler ignores it. */}
     <form method="POST" action="/api/admin/email/test" data-email-test class="mb-10 flex flex-wrap items-center gap-2">
-      <label class="text-xs uppercase tracking-widest text-gray-400">Send test email to</label>
+      <label for="settings-test-email" class="text-xs uppercase tracking-widest text-gray-400">测试收件邮箱</label>
       <input
         type="email"
-        name="test_to"
+        id="settings-test-email" name="test_to"
         required
         value={email.notifyRecipients[0] ?? ''}
         placeholder="you@example.com"
@@ -1812,15 +1810,15 @@ const sections = [
         disabled={!email.enabled || !selectedEmailReady}
         class="rounded-md border border-line px-4 py-2 text-xs font-medium uppercase tracking-wider text-gray-700 hover:border-brand hover:text-brand disabled:cursor-not-allowed disabled:text-gray-300"
       >
-        Send test
+        发送测试邮件
       </button>
-      <span data-email-test-result class="text-xs font-medium"></span>
+      <span data-email-test-result role="status" class="text-xs font-medium"></span>
     </form>
   </section>
 
   {/* ── Bot protection (Turnstile) ───────────────────────────────────────── */}
-  <section id="turnstile" class="mt-10 scroll-mt-16">
-    <h2 class="mb-2 text-lg font-bold">Bot protection</h2>
+  <section id="turnstile" data-default-panel={activePanel === 'turnstile' || undefined} class="scroll-mt-20">
+    <h2 class="mb-2 text-lg font-bold">登录验证</h2>
     <p class="mb-4 text-sm text-gray-500">
       Cloudflare Turnstile challenge on admin login and customer account sign-in.
       Off by default. Needs a <a href="https://dash.cloudflare.com/?to=/:account/turnstile" class="text-accent underline">Turnstile widget</a>
@@ -1834,43 +1832,44 @@ const sections = [
           type="checkbox"
           name="turnstile_enabled"
           value="1"
-          checked={turnstile.enabled && turnstileReady}
+          checked={turnstile.enabled && (failedAction === 'save_turnstile' || turnstileReady)}
           disabled={!vault}
           class="size-4"
         />
-        <span class="font-medium">Enable Turnstile</span>
+        <span class="font-medium">启用 Turnstile 人机验证</span>
         {
           !vault ? (
-            <span class="text-xs uppercase tracking-widest text-gray-400">Unavailable</span>
+            <span class="text-xs uppercase tracking-widest text-gray-400">暂不可用</span>
           ) : !turnstileReady ? (
-            <span class="text-xs text-amber-700">Add both keys before enabling</span>
+            <span class="text-xs text-amber-700">请先填写两项密钥</span>
           ) : null
         }
       </label>
       <label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">
-        Site key (public)
+        站点密钥（公开）
         <input
           type="text"
           name="turnstile_site_key"
+          aria-invalid={invalidField === 'turnstile_site_key' || undefined}
           value={turnstile.siteKey}
           placeholder="0x4AAAAAAA…"
           class="w-80 max-w-full rounded-md border border-gray-300 px-3 py-2 text-sm normal-case tracking-normal text-gray-900 focus:border-brand focus:outline-none"
         />
       </label>
       {/* Secret key (encrypted vault) — part of this section's single save. */}
-      <SecretField name="turnstile_secret_key" label="Secret key" hint="0x4AAAAAAA…" storedInD1={turnstileSecretInD1} vault={vault} />
+      <SecretField name="turnstile_secret_key" label="私钥" hint="0x4AAAAAAA…" storedInD1={turnstileSecretInD1} vault={vault} />
       <button
         type="submit"
         class="rounded-md bg-brand px-4 py-2 text-xs font-medium uppercase tracking-wider text-white hover:bg-brand-hover"
       >
-        Save
+        保存登录验证
       </button>
     </form>
   </section>
 
   {/* ── Search (runtime toggle) ──────────────────────────────────────────── */}
-  <section id="search" class="mt-10 scroll-mt-16">
-    <h2 class="mb-2 text-lg font-bold">Search</h2>
+  <section id="search" data-default-panel={activePanel === 'search' || undefined} class="scroll-mt-20">
+    <h2 class="mb-2 text-lg font-bold">商城搜索</h2>
     <p class="mb-4 text-sm text-gray-500">
       Keyword search (SQLite FTS5) works out of the box. Switch on semantic search to also
       match by meaning using Workers AI + Vectorize — applies immediately, no redeploy.
@@ -1878,7 +1877,7 @@ const sections = [
     <div class="mb-10 overflow-hidden rounded-lg border border-gray-200 bg-white">
       <div class="flex items-center justify-between gap-4 px-4 py-4">
         <div class="min-w-0">
-          <p class="font-medium">Semantic search</p>
+          <p class="font-medium">语义搜索</p>
           {
             vectorBindingsReady ? (
               <p class="text-xs text-gray-500">
@@ -1920,7 +1919,7 @@ const sections = [
               </button>
             </form>
           ) : (
-            <span class="shrink-0 text-xs uppercase tracking-widest text-gray-400">Unavailable</span>
+            <span class="shrink-0 text-xs uppercase tracking-widest text-gray-400">暂不可用</span>
           )
         }
       </div>
@@ -1951,15 +1950,14 @@ const sections = [
   </section>
 
   {/* ── Build-time config (needs a redeploy) ─────────────────────────────── */}
-  <section id="build-time" class="mt-10 scroll-mt-16">
-    <h2 class="mb-2 text-lg font-bold">Build-time</h2>
+  <section id="build-time" data-default-panel={activePanel === 'build-time' || undefined} class="scroll-mt-20">
+    <h2 class="mb-2 text-lg font-bold">部署信息</h2>
     <p class="mb-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-      The settings below are <strong>build-time</strong> (kept in code so the template clones
-      cleanly). Change the value shown, then redeploy with <code>npm run deploy</code>.
+      以下信息由项目配置决定，更新后需重新部署。
     </p>
     <dl class="divide-y divide-gray-100 overflow-hidden rounded-lg border border-gray-200 bg-white">
       <div class="grid grid-cols-3 gap-4 px-4 py-4">
-        <dt class="font-medium">Currency</dt>
+        <dt class="font-medium">结算币种</dt>
         <dd class="col-span-2">
           <p class="mb-1">{currency.toUpperCase()} — e.g. {formatPrice(2500)}</p>
           <p class="text-sm text-gray-500">
@@ -1969,7 +1967,7 @@ const sections = [
         </dd>
       </div>
       <div class="grid grid-cols-3 gap-4 px-4 py-4">
-        <dt class="font-medium">Favicon</dt>
+        <dt class="font-medium">网站图标</dt>
         <dd class="col-span-2 flex items-start gap-3">
           <img src="/favicon.svg" alt="Current favicon" width="40" height="40" class="h-10 w-10 rounded" />
           <p class="text-sm text-gray-500">
@@ -1981,22 +1979,44 @@ const sections = [
     </dl>
   </section>
 
+  </div>
+  <style>
+    .settings-panels :is(input, select, button) { max-width: 100%; }
+    .settings-panels [aria-invalid="true"] { border-color: #b91c1c; }
+    .settings-panels nav a:focus-visible { outline: 2px solid #0071e3; outline-offset: 2px; }
+    .settings-panels > section { display: none; }
+    .settings-panels > section[data-default-panel] { display: block; }
+    .settings-panels:not([data-tabs-ready], [data-failed-panel]):has(> section:target) > section { display: none; }
+    .settings-panels:not([data-tabs-ready], [data-failed-panel]):has(> section:target) > section:target { display: block; }
+    .settings-panels a[aria-current="page"] { background: #111827; border-color: #111827; color: white; }
+  </style>
   <script is:inline>
-    // Flash polish: fade the confirmation out, and strip any ?msg the URL still has
-    // (e.g. from the reindex redirect) so a refresh doesn't re-show it.
-    (function () {
-      var b = document.querySelector('[data-flash]');
-      if (b)
-        setTimeout(function () {
-          b.style.transition = 'opacity .4s';
-          b.style.opacity = '0';
-          setTimeout(function () {
-            b.remove();
-          }, 400);
-        }, 3500);
-      if (location.search.indexOf('msg=') !== -1)
-        history.replaceState(null, '', location.pathname + location.hash);
-    })();
+    // Old bookmarks carry only a fragment. Keep the highlighted tab in sync.
+    function highlightSettingsPanel() {
+      const links = [...document.querySelectorAll('[data-settings-tab]')];
+      const panels = document.querySelector('.settings-panels');
+      const failureTab = panels?.dataset.failedPanel;
+      const current = links.find(link => link.dataset.settingsTab === failureTab)
+        || links.find(link => '#' + link.dataset.settingsTab === location.hash)
+        || links.find(link => link.dataset.settingsTab === new URL(location.href).searchParams.get('panel'))
+        || links.find(link => link.dataset.settingsTab === 'general');
+      if (!panels || !current) return;
+      panels.dataset.tabsReady = '';
+      delete panels.dataset.failedPanel;
+      panels.querySelectorAll(':scope > section').forEach(section => section.toggleAttribute('data-default-panel', section.id === current.dataset.settingsTab));
+      links.forEach(link => link === current ? link.setAttribute('aria-current','page') : link.removeAttribute('aria-current'));
+    }
+    document.addEventListener('click', function (event) {
+      const link = event.target.closest('[data-settings-tab]');
+      if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      history.pushState(null, '', link.href);
+      highlightSettingsPanel();
+    });
+    highlightSettingsPanel();
+    document.querySelector('[data-flash][role="alert"]')?.focus();
+    window.addEventListener('hashchange', highlightSettingsPanel);
+    window.addEventListener('popstate', highlightSettingsPanel);
   </script>
 
   <script is:inline>
@@ -2004,9 +2024,9 @@ const sections = [
     // through redirects, so without JS the same form becomes a Continue button.
     (function () {
       if (!window.fetch) return;
-      var form = document.querySelector('[data-reindex-form]');
-      if (!form) return;
-      form.addEventListener('submit', function (e) {
+      document.addEventListener('submit', function (e) {
+        var form = e.target;
+        if (!form.matches('[data-reindex-form]')) return;
         e.preventDefault();
         var button = form.querySelector('button[type="submit"]');
         var label = form.querySelector('[data-reindex-label]');
@@ -2066,9 +2086,10 @@ const sections = [
   <script is:inline>
     // Stablecoin network presets fill the verification fields while keeping the
     // receiving address editable per row.
-    (function () {
-      var form = document.querySelector('[data-stablecoin-form]');
-      if (!form) return;
+    function bindStablecoinEditor(scope) {
+      var form = scope.querySelector('[data-stablecoin-form]');
+      if (!form || form.hasAttribute('data-editor-bound')) return;
+      form.dataset.editorBound = '';
       var list = form.querySelector('[data-stablecoin-list]');
       var empty = form.querySelector('[data-stablecoin-empty]');
       var maxRows = Number(form.getAttribute('data-stablecoin-max') || '12');
@@ -2121,10 +2142,10 @@ const sections = [
             '<input type="hidden" name="stablecoin_id:' + escapeHtml(row) + '" value="" />' +
             '<div class="flex flex-wrap items-start justify-between gap-3 border-b border-gray-200 pb-3">' +
               '<div class="min-w-0">' +
-                '<p class="text-sm font-medium text-gray-900" data-stablecoin-summary>' + escapeHtml(token.toUpperCase() + ' / ' + (label || 'New network') + ' / ' + String(kind).toUpperCase()) + '</p>' +
-                '<p class="max-w-full truncate font-mono text-xs text-gray-500" data-stablecoin-address-summary>No receiving address yet</p>' +
+                '<p class="text-sm font-medium text-gray-900" data-stablecoin-summary>' + escapeHtml(token.toUpperCase() + ' / ' + (label || '新网络') + ' / ' + String(kind).toUpperCase()) + '</p>' +
+                '<p class="max-w-full truncate font-mono text-xs text-gray-500" data-stablecoin-address-summary>尚未填写收款地址</p>' +
               '</div>' +
-              '<button type="button" data-stablecoin-delete class="rounded-md border border-red-200 px-3 py-2 text-xs font-medium uppercase tracking-wider text-red-700 hover:bg-red-50">Delete</button>' +
+              '<button type="button" data-stablecoin-delete class="rounded-md border border-red-200 px-3 py-2 text-xs font-medium uppercase tracking-wider text-red-700 hover:bg-red-50">删除</button>' +
             '</div>' +
             '<div class="grid gap-3 sm:grid-cols-[7rem_11rem_8rem_1fr_5rem]">' +
               '<label class="flex flex-col gap-1 text-xs uppercase tracking-widest text-gray-400">Token' +
@@ -2180,10 +2201,10 @@ const sections = [
         var address = row.querySelector('[data-stablecoin-address-summary]');
         if (summary) {
           summary.textContent = String(token && token.value ? token.value : 'usdt').toUpperCase() +
-            ' / ' + (network && network.value ? network.value : 'New network') +
+            ' / ' + (network && network.value ? network.value : '新网络') +
             ' / ' + String(kind && kind.value ? kind.value : 'evm').toUpperCase();
         }
-        if (address) address.textContent = receive && receive.value ? receive.value : 'No receiving address yet';
+        if (address) address.textContent = receive && receive.value ? receive.value : '尚未填写收款地址';
       }
 
       function syncStablecoinRow(row, fillFromNetwork) {
@@ -2268,7 +2289,9 @@ const sections = [
         if (row) updateSummary(row);
       });
       syncAllStablecoinRows();
-    })();
+    }
+    bindStablecoinEditor(document);
+    document.addEventListener('settings:refreshed', event => bindStablecoinEditor(event.target));
   </script>
 
   <script is:inline>
@@ -2299,74 +2322,102 @@ const sections = [
   </script>
 
   <script is:inline>
-    // Inline saves (progressive enhancement). Without JS each section form POSTs
-    // normally (303 + flash). With JS we submit in the background, then re-fetch the
-    // page and swap just this section's freshly-rendered markup — so chips, inputs,
-    // and toggles update without a full reload or losing your scroll position.
+    // Refresh the saved panel from the server. Keep any sibling drafts in place,
+    // including fields edited while the request was in flight.
     (function () {
       if (!window.fetch || !window.DOMParser) return;
-      var path = location.pathname;
-
-      function toast(scope, text, isErr) {
-        var prev = scope.querySelector('[data-toast]');
-        if (prev) prev.remove();
-        var n = document.createElement('span');
-        n.setAttribute('data-toast', '');
-        n.textContent = text;
-        n.className = 'ml-3 text-xs font-medium ' + (isErr ? 'text-red-600' : 'text-green-600');
-        var btn = scope.querySelector('button[type="submit"]');
-        if (btn && btn.parentNode) btn.parentNode.insertBefore(n, btn.nextSibling);
-        else scope.appendChild(n);
-        setTimeout(function () {
-          n.style.transition = 'opacity .5s';
-          n.style.opacity = '0';
-          setTimeout(function () { n.remove(); }, 500);
-        }, 2200);
+      const revisions = new WeakMap();
+      function changed(event) {
+        const form = event.target.closest('form');
+        if (form) revisions.set(form, (revisions.get(form) || 0) + 1);
       }
+      document.addEventListener('input', changed);
+      document.addEventListener('change', changed);
+      document.addEventListener('click', function (event) {
+        if (event.target.closest('[data-email-recipient-add], [data-email-recipient-remove], [data-stablecoin-delete], [data-stablecoin-add]')) changed(event);
+      }, true);
 
-      function bind(scope) {
-        // Bind every section's same-page POST form. Querying without a descendant
-        // combinator so it works whether `scope` is the document OR a single swapped
-        // section node. form.method is lowercased by the DOM regardless of attr case;
-        // skip GET forms and ones that post elsewhere (e.g. the reindex API).
-        var forms = scope.querySelectorAll('form:not([action]):not([data-ajax])');
-        Array.prototype.forEach.call(forms, function (form) {
-          if (form.method !== 'post' || !form.closest('section[id]')) return;
-          form.setAttribute('data-ajax', '');
-          form.addEventListener('submit', function (e) {
-            e.preventDefault();
-            var section = form.closest('section[id]');
-            if (!section) return;
-            var isToggle = !!form.querySelector('[role="switch"]');
-            var btn = form.querySelector('button[type="submit"]');
-            if (btn) btn.disabled = true;
-            fetch(path, {
-              method: 'POST',
-              body: new FormData(form),
-              headers: { 'X-Requested-With': 'fetch' },
-            })
-              .then(function (r) {
-                if (!r.ok) throw new Error('save');
-                return fetch(path, { headers: { 'X-Requested-With': 'fetch' } });
-              })
-              .then(function (r) { return r.text(); })
-              .then(function (html) {
-                var fresh = new DOMParser()
-                  .parseFromString(html, 'text/html')
-                  .getElementById(section.id);
-                if (!fresh) { location.reload(); return; }
-                section.replaceWith(fresh);
-                bind(fresh);
-                if (!isToggle) toast(fresh, 'Saved ✓', false);
-              })
-              .catch(function () {
-                if (btn) btn.disabled = false;
-                toast(form, 'Save failed — try again', true);
-              });
+      function report(form, text, isError) {
+        form.querySelector('[data-toast]')?.remove();
+        const note = document.createElement('p');
+        note.dataset.toast = '';
+        note.setAttribute('role', isError ? 'alert' : 'status');
+        note.className = 'mt-2 text-sm font-medium ' + (isError ? 'text-red-700' : 'text-green-700');
+        note.textContent = text;
+        form.appendChild(note);
+      }
+      function formKey(form) {
+        return ['_action', 'method', 'feature'].map(name => form.elements.namedItem(name)?.value || '').join('|')
+          + '|' + (form.getAttribute('action') || '');
+      }
+      document.addEventListener('submit', async function (event) {
+        const form = event.target;
+        const section = form.closest('.settings-panels > section');
+        if (!section || form.method !== 'post' || form.hasAttribute('action')) return;
+        event.preventDefault();
+        if (section.hasAttribute('data-saving')) {
+          if (!form.hasAttribute('aria-busy')) report(form, '请等待当前设置保存完成。', false);
+          return;
+        }
+        section.dataset.saving = '';
+        form.setAttribute('aria-busy', 'true');
+        const revision = revisions.get(form) || 0;
+        const submittedButton = event.submitter || form.querySelector('[type="submit"]');
+        const body = new FormData(form);
+        if (submittedButton) submittedButton.disabled = true;
+        form.querySelectorAll('[aria-invalid="true"]').forEach(input => input.removeAttribute('aria-invalid'));
+        let savedMessage = '';
+        let target = form;
+        try {
+          const response = await fetch(location.pathname, {
+            method: 'POST', body, headers: { 'X-Requested-With': 'fetch' },
           });
-        });
-      }
-      bind(document);
+          if (!response.headers.get('content-type')?.includes('application/json')) {
+            throw new Error('未收到保存结果，请刷新核对设置和登录状态。');
+          }
+          const result = await response.json();
+          if (!response.ok) {
+            const controls = Array.from(form.elements).filter(el => el.name === result.field);
+            const bad = controls.find(el => el.validity && !el.validity.valid) || controls[0];
+            if (bad) { bad.setAttribute('aria-invalid', 'true'); bad.focus(); }
+            report(form, result.message || '保存失败，请检查本组设置。', true);
+            return;
+          }
+          savedMessage = result.message;
+          const page = await fetch('?panel=' + encodeURIComponent(section.id), {cache: 'no-store'});
+          if (!page.ok) throw new Error();
+          const fresh = new DOMParser().parseFromString(await page.text(), 'text/html').getElementById(section.id);
+          if (!fresh) throw new Error();
+          fresh.toggleAttribute('data-default-panel', section.hasAttribute('data-default-panel'));
+          const freshForms = new Map(Array.from(fresh.querySelectorAll('form')).map(f => [formKey(f), f]));
+          target = freshForms.get(formKey(form));
+          if (!target) throw new Error();
+          section.querySelectorAll('form').forEach(function (oldForm) {
+            const dirty = oldForm === form ? (revisions.get(form) || 0) !== revision : revisions.has(oldForm);
+            const replacement = freshForms.get(formKey(oldForm));
+            if (dirty && replacement) {
+              replacement.replaceWith(oldForm);
+              if (oldForm === form) target = form;
+            }
+          });
+          section.querySelectorAll('details[open]').forEach(function (item) {
+            const selector = item.querySelector('input[name="_action"]')?.value;
+            if (selector) fresh.querySelector('input[name="_action"][value="' + CSS.escape(selector) + '"]')?.closest('details')?.setAttribute('open', '');
+          });
+          section.replaceWith(fresh);
+          fresh.dispatchEvent(new Event('settings:refreshed', {bubbles: true}));
+          report(target, savedMessage, false);
+          if (submittedButton && !submittedButton.isConnected) target.querySelector('[type="submit"]')?.focus({preventScroll: true});
+        } catch (error) {
+          const message = savedMessage ? savedMessage + '。请刷新查看最新状态。'
+            : error.message === '未收到保存结果，请刷新核对设置和登录状态。' ? error.message : '无法确认保存结果，请检查网络后刷新核对。';
+          report(form, message, !savedMessage);
+        } finally {
+          section.removeAttribute('data-saving');
+          form.removeAttribute('aria-busy');
+          if (submittedButton) submittedButton.disabled = false;
+        }
+      });
     })();
   </script>
 
@@ -2383,6 +2434,12 @@ const sections = [
           el.hidden = el.getAttribute('data-email-when') !== sel.value;
         });
       }
+      function syncSavedEmailProvider(scope) {
+        var provider = scope.querySelector('[data-email-provider]');
+        if (provider) syncProvider(provider);
+      }
+      syncSavedEmailProvider(document);
+      document.addEventListener('settings:refreshed', e => syncSavedEmailProvider(e.target));
       document.addEventListener('change', function (e) {
         var t = e.target;
         if (t && t.matches && t.matches('[data-email-provider]')) syncProvider(t);
@@ -2430,7 +2487,7 @@ const sections = [
         var btn = form.querySelector('button[type="submit"]');
         var out = form.querySelector('[data-email-test-result]');
         if (btn) btn.disabled = true;
-        if (out) { out.textContent = 'Sending…'; out.className = 'text-xs font-medium text-gray-500'; }
+        if (out) { out.textContent = '正在发送…'; out.className = 'text-xs font-medium text-gray-500'; }
         fetch(form.action, {
           method: 'POST',
           body: new FormData(form),
@@ -2439,12 +2496,12 @@ const sections = [
           .then(function (r) { return r.json(); })
           .then(function (d) {
             if (out) {
-              out.textContent = d.message || (d.ok ? 'Sent.' : 'Failed.');
+              out.textContent = d.message || (d.ok ? '已发送' : '发送失败');
               out.className = 'text-xs font-medium ' + (d.ok ? 'text-green-600' : 'text-red-600');
             }
           })
           .catch(function () {
-            if (out) { out.textContent = 'Request failed.'; out.className = 'text-xs font-medium text-red-600'; }
+            if (out) { out.textContent = '请求失败，请稍后重试。'; out.className = 'text-xs font-medium text-red-600'; }
           })
           .then(function () { if (btn) btn.disabled = false; });
       });
@@ -2454,17 +2511,18 @@ const sections = [
 
 <script>
   // The logo picker sets the hidden key and submits, so choosing an image saves
-  // in one step. "Remove logo" clears the field first, and setSetting treats an
+  // in one step. "移除标志" clears the field first, and setSetting treats an
   // empty value as a delete — restoring the text store name.
   document.addEventListener('media:selected', (event) => {
     const field = document.querySelector<HTMLInputElement>('[data-logo-key]');
     if (!field) return; // another picker on the page (none today) — ignore
     field.value = (event as CustomEvent).detail.imageKey;
-    field.form?.submit();
+    field.form?.requestSubmit();
   });
 
-  document.querySelector('[data-logo-remove]')?.addEventListener('click', (event) => {
-    const button = event.currentTarget as HTMLButtonElement;
+  document.addEventListener('click', (event) => {
+    const button = (event.target as Element)?.closest<HTMLButtonElement>('[data-logo-remove]');
+    if (!button) return;
     const field = button.form?.querySelector<HTMLInputElement>('[data-logo-key]');
     if (field) field.value = '';
   });

@@ -8,6 +8,7 @@
 // table shows 3 rows while the pager offers 12 pages of them.
 
 export interface OrderFilters {
+  query?: string;
   status: OrderStatusFilter | null;
   fulfillment: 'fulfilled' | 'unfulfilled' | null;
   method: string | null;
@@ -16,6 +17,13 @@ export interface OrderFilters {
 }
 
 export type OrderStatusFilter = 'paid' | 'partially_refunded' | 'refunded' | 'pending';
+
+export function orderPaymentLabel(order: { status: string; amount_total_cents: number; refunded_cents: number }) {
+  if (order.refunded_cents > 0) {
+    return order.refunded_cents >= order.amount_total_cents ? '已退款' : '部分退款';
+  }
+  return ORDER_STATUS_OPTIONS.find(option => option.value === order.status)?.label ?? order.status;
+}
 
 /**
  * Payment states, as a merchant thinks of them.
@@ -34,10 +42,10 @@ const STATUS: Record<OrderStatusFilter, string> = {
 };
 
 export const ORDER_STATUS_OPTIONS: { value: OrderStatusFilter; label: string }[] = [
-  { value: 'paid', label: 'Paid' },
-  { value: 'partially_refunded', label: 'Partially refunded' },
-  { value: 'refunded', label: 'Refunded' },
-  { value: 'pending', label: 'Unpaid' },
+  { value: 'paid', label: '已支付' },
+  { value: 'partially_refunded', label: '部分退款' },
+  { value: 'refunded', label: '已退款' },
+  { value: 'pending', label: '待支付' },
 ];
 
 export const ORDER_METHOD_OPTIONS: { value: string; label: string }[] = [
@@ -59,7 +67,9 @@ export function parseOrderFilters(params: URLSearchParams): OrderFilters {
   const status = params.get('status');
   const fulfillment = params.get('fulfillment');
   const method = params.get('method');
+  const query = params.get('q')?.trim().replace(/^#/, '').slice(0, 320);
   return {
+    ...(query ? { query } : {}),
     status: isStatus(status) ? status : null,
     fulfillment:
       fulfillment === 'fulfilled' || fulfillment === 'unfulfilled' ? fulfillment : null,
@@ -70,12 +80,13 @@ export function parseOrderFilters(params: URLSearchParams): OrderFilters {
 
 /** True when any filter is narrowing the list (drives the "clear" affordance). */
 export function hasOrderFilters(f: OrderFilters): boolean {
-  return f.status !== null || f.fulfillment !== null || f.method !== null || f.review;
+  return !!f.query || f.status !== null || f.fulfillment !== null || f.method !== null || f.review;
 }
 
 /** The filters as query params, for building sort/pagination links that keep them. */
 export function orderFilterParams(f: OrderFilters): Record<string, string | undefined> {
   return {
+    ...(f.query ? { q: f.query } : {}),
     status: f.status ?? undefined,
     fulfillment: f.fulfillment ?? undefined,
     method: f.method ?? undefined,
@@ -103,6 +114,21 @@ export function orderFilterClause(f: OrderFilters): { where: string; params: str
     params.push(f.method);
   }
   if (f.review) parts.push('refund_review_reason IS NOT NULL AND refund_reviewed_at IS NULL');
+  if (f.query) {
+    // Use literal email text and exact identifiers. A number may refer to an old
+    // customer reference or an internal row; return both if they differ.
+    if (f.query.includes('@')) {
+      parts.push("instr(lower(COALESCE(email, '')), lower(?)) > 0");
+      params.push(f.query);
+    } else {
+      parts.push(`(public_id = ? COLLATE NOCASE OR public_id = ? COLLATE NOCASE
+        OR CAST(id AS TEXT) = ? OR provider_payment_id = ? OR provider_session_id = ?
+        OR public_id IN (SELECT order_public_id FROM order_reference_aliases WHERE reference = ?)
+        OR id IN (SELECT local_order_id FROM waffo_payment_ledger WHERE payment_id = ?
+          AND store_id = (SELECT store_id FROM waffo_sync_state WHERE id = 1)))`);
+      params.push(f.query, 'ord_' + f.query, f.query, f.query, f.query, f.query, f.query);
+    }
+  }
 
   return {
     where: parts.length ? `WHERE ${parts.join(' AND ')}` : '',

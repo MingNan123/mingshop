@@ -43,9 +43,14 @@ export async function getSetting(db: D1Database, key: SettingKey): Promise<strin
   const row = await db.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first<{ value: string }>();
   return row?.value ?? null;
 }
+export function settingStatement(db: D1Database, key: SettingKey, value: string | null | undefined) {
+  if (value == null || value === '') return db.prepare('DELETE FROM settings WHERE key = ?').bind(key);
+  return db.prepare(`INSERT INTO settings (key, value) VALUES (?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`).bind(key, value);
+}
+
 export async function setSetting(db: D1Database, key: SettingKey, value: string | null | undefined): Promise<void> {
-  if (value == null || value === '') { await db.prepare('DELETE FROM settings WHERE key = ?').bind(key).run(); return; }
-  await db.prepare(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')`).bind(key, value).run();
+  await settingStatement(db, key, value).run();
 }
 export const STORE_SETTINGS_SQL = 'SELECT key, value FROM settings';
 export async function getStoreSettings(db: D1Database): Promise<StoreSettings> {

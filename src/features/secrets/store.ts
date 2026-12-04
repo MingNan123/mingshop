@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 import type { D1Database } from '@cloudflare/workers-types';
-import { getSetting, setSetting } from '../settings/db';
+import { getSetting, settingStatement } from '../settings/db';
 import { decryptSecret, encryptSecret } from './crypto';
 
 /**
@@ -58,17 +58,13 @@ export async function getSecret(db: D1Database, name: SecretName): Promise<strin
   return decryptSecret(k, blob);
 }
 
-/** Store (or clear) a secret encrypted in D1. */
-export async function setSecret(
-  db: D1Database,
-  name: SecretName,
-  plaintext: string | null | undefined,
-): Promise<void> {
+/** Prepare vault changes so keys can be committed with their settings. */
+export async function secretStatement(db: D1Database, name: SecretName, plaintext: string | null | undefined) {
   const k = kek();
-  if (!k) throw new Error('Cannot store keys: set the SECRETS_KEK Worker secret first.');
-  if (!plaintext) {
-    await setSetting(db, encKey(name), null);
-    return;
-  }
-  await setSetting(db, encKey(name), await encryptSecret(k, plaintext.trim()));
+  if (!k) throw new Error('请先配置密钥存储，再保存密钥。');
+  return settingStatement(db, encKey(name), plaintext ? await encryptSecret(k, plaintext.trim()) : null);
+}
+
+export async function setSecret(db: D1Database, name: SecretName, plaintext: string | null | undefined): Promise<void> {
+  await (await secretStatement(db, name, plaintext)).run();
 }

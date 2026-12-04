@@ -40,11 +40,15 @@ export const POST: APIRoute = async ({ request, params, redirect }) => {
   if (!publicId || !product) return new Response('Not found', { status: 404 });
   const id = product.id;
 
-  const back = (msg?: string) =>
-    redirect(
+  const back = (msg?: string) => {
+    if (request.headers.get('x-partial') === '1') {
+      return new Response(msg ?? null, { status: msg ? 400 : 204 });
+    }
+    return redirect(
       `/admin/products/${publicId}/edit${msg ? `?error=${encodeURIComponent(msg)}` : ''}#gallery`,
       303,
     );
+  };
 
   const form = await request.formData();
   const action = String(form.get('_action'));

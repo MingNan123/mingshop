@@ -1,4 +1,5 @@
 ---
+import SoftwareAdminNav from '../../components/SoftwareAdminNav.astro';
 import AdminLayout from '../../layouts/AdminLayout.astro';
 import { SOFTWARE_OFFERS } from '../../features/software/catalog';
 import { offerRows } from '../../features/software/service';
@@ -8,6 +9,7 @@ const statusText: Record<string,string> = {new:'尚未创建',creating:'正在�
 ---
 <AdminLayout title="软件卡密与订阅" active="software">
   <h1 class="mb-5 text-2xl font-semibold">抖音任务台 · 卡密与订阅</h1>
+  <SoftwareAdminNav active="douyin" />
   <p class="mb-6 text-sm text-muted">独立管理软件授权，原商城商品、订单和客户保留。卡密后台支持两级代理、额度分配和客户授权管理。</p>
   {Astro.url.searchParams.get('message') && <p class="mb-5 rounded border border-line p-4">{Astro.url.searchParams.get('message')}</p>}
   <div class="mb-6 flex flex-wrap gap-3"><form action="/api/admin/software" method="post"><input type="hidden" name="action" value="sso"/><button class="rounded bg-brand px-5 py-3 text-on-brand">进入卡密与代理后台</button></form><a class="rounded border border-line px-5 py-3" href="/software/douyin">预览软件购买页 ↗</a></div>
@@ -16,6 +18,8 @@ const statusText: Record<string,string> = {new:'尚未创建',creating:'正在�
     const prepared = row?.state === 'draft';
     return <tr class="border-t border-line"><td class="p-4">{offer.name}<small class="block text-muted">{row?.product_id ?? '尚未创建'}</small></td><td>US${offer.cents / 100}</td><td>{offer.label}</td><td>{statusText[row?.state ?? ''] ?? '待初始化'}</td><td><form method="post" action="/api/admin/software"><input type="hidden" name="sku" value={offer.sku}/><input type="hidden" name="action" value={prepared ? 'publish' : 'prepare'}/><button class="rounded border border-line px-3 py-2" disabled={row?.state === 'ready' || (row?.state === 'uncertain' && !row.product_id)}>{prepared ? '验证通过后上架' : row?.product_id ? '核对并暂停销售' : '准备商品'}</button></form></td></tr>;
   })}</tbody></table></div>
+  <details class="admin-integration" open={Astro.url.searchParams.has('message')}><summary>接入配置</summary>
   <div class="mt-6 flex flex-wrap gap-3"><form method="post" action="/api/admin/software"><input type="hidden" name="action" value="connect"/><button class="rounded border border-line px-4 py-2">同步套餐映射</button></form><form method="post" action="/api/admin/software"><input type="hidden" name="action" value="webhook"/><button class="rounded border border-line px-4 py-2">接入支付通知</button></form></div>
   <p class="mt-5 text-sm leading-7 text-muted">月、季、年使用自动续订；体验和永久为一次性付款。先准备商品、连接卡密后台并验证邮箱，再开放收款。创建结果不明的商品会暂停，需核对后处理，避免重复创建。</p>
+  </details>
 </AdminLayout>

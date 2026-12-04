@@ -15,6 +15,7 @@ it('mirrors payments idempotently, scopes the store, and excludes failed/test sa
     INSERT INTO orders VALUES(1,'ord_real','waffo','ORD_real','PAY_real',500,'USD',0,'paid',datetime('now'));
     INSERT INTO orders VALUES(2,'ord_demo','demo','demo_example',NULL,100000,'USD',0,'paid',datetime('now'));`);
   sql.exec(readFileSync(new URL('../../../migrations/0046_waffo_payment_ledger.sql',import.meta.url),'utf8'));
+  sql.exec(readFileSync(new URL('../../../migrations/0050_douyinloop_checkout.sql',import.meta.url),'utf8'));
   const prepared=(query:string,args:(string|number|null)[]=[])=>({
     bind(...bound:(string|number|null)[]) {return prepared(query,bound);},
     async first(){return sql.prepare(query).get(...args)??null;},
@@ -47,5 +48,15 @@ it('mirrors payments idempotently, scopes the store, and excludes failed/test sa
     const filter=liveOrderFilter({where:'',params:[]});
     expect(await orderStats(db,filter)).toEqual({count:1,revenue_cents:500,refunded_cents:0});
     expect((await dailyOrderTotals(db,1,filter))[0]).toMatchObject({orders:1,total_cents:500});
+    await storeMerchantPayments(db,'store_a',[
+      {...payment,id:'PAY_software',orderId:'ORD_software',externalId:'dl_verified'},
+      {...payment,id:'PAY_unknown',orderId:'ORD_unknown',externalId:'dl_unverified'},
+    ]);
+    sql.exec("INSERT INTO douyinloop_checkout_sessions(merchant_order_id,request_hash,intent_id,provider_session_id,state,created_at,expires_at) VALUES('example','test','dl_verified','checkout_session','ready',0,1)");
+    const review = await listMerchantPayments(db,50,0,true,{review:true,currency:'CNY'});
+    expect(review.count).toBe(2);
+    expect(review.rows.find(row=>row.payment_id==='PAY_software')).toMatchObject({software_intent:'dl_verified',match_status:'unmatched',local_order_id:null});
+    expect(review.rows.find(row=>row.payment_id==='PAY_unknown')?.software_intent).toBeNull();
+    expect((await listMerchantPayments(db,50,0,false,{payment:'PAY_other'})).count).toBe(0);
   } finally {sql.close();}
 });

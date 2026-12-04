@@ -27,9 +27,10 @@ interface Props {
   /** Result count, shown only while filtered so the empty case is explicable. */
   count?: number;
   noun?: string;
+  compactFilters?: boolean;
 }
 
-const { action, selects, search, hidden = {}, active, count, noun = 'result' } = Astro.props;
+const { action, selects, search, hidden = {}, active, count, noun = '条结果', compactFilters = false } = Astro.props;
 ---
 
 <form method="GET" action={action} class="mb-6 flex flex-wrap items-end gap-3" data-filter-bar>
@@ -45,7 +46,7 @@ const { action, selects, search, hidden = {}, active, count, noun = 'result' } =
   {
     search && (
       <label class="flex flex-col gap-1">
-        <span class="text-xs uppercase tracking-widest text-faint">Search</span>
+        <span class="text-xs uppercase tracking-widest text-faint">搜索</span>
         <input
           type="search"
           name={search.name}
@@ -57,6 +58,11 @@ const { action, selects, search, hidden = {}, active, count, noun = 'result' } =
     )
   }
 
+  {compactFilters && <Fragment>
+    <input id="order-filters-toggle" type="checkbox" checked={selects.some(select => select.value)} class="peer sr-only sm:hidden" />
+    <label for="order-filters-toggle" class="cursor-pointer rounded-md border border-line px-3 py-2 text-sm peer-focus-visible:outline sm:hidden">筛选条件</label>
+  </Fragment>}
+  <div class:list={['flex-wrap items-end gap-3',compactFilters ? 'hidden basis-full peer-checked:flex sm:flex sm:basis-auto' : 'contents']}>
   {
     selects.map((s) => (
       <label class="flex flex-col gap-1">
@@ -76,12 +82,13 @@ const { action, selects, search, hidden = {}, active, count, noun = 'result' } =
       </label>
     ))
   }
+  </div>
 
   <button
     type="submit"
     class="rounded-md border border-line px-4 py-1.5 text-xs font-medium uppercase tracking-wider text-muted hover:border-brand hover:text-brand"
   >
-    Apply
+    筛选
   </button>
 
   {
@@ -90,7 +97,7 @@ const { action, selects, search, hidden = {}, active, count, noun = 'result' } =
         href={action}
         class="py-1.5 text-xs uppercase tracking-widest text-faint hover:text-brand"
       >
-        Clear
+        清除筛选
       </a>
     )
   }
@@ -99,7 +106,6 @@ const { action, selects, search, hidden = {}, active, count, noun = 'result' } =
     active && count !== undefined && (
       <span class="py-1.5 text-xs text-muted">
         {count} {noun}
-        {count === 1 ? '' : 's'}
       </span>
     )
   }

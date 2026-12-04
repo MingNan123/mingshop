@@ -92,7 +92,7 @@ html { scroll-behavior: smooth; }
 
 .admin-nav-link { position: relative; transform: translateZ(0); }
 .admin-nav-link:hover { transform: translateX(3px); box-shadow: 0 6px 18px rgba(0,0,0,.055); }
-.admin-nav-link[aria-current="page"] { box-shadow: 0 8px 20px rgba(0,0,0,.16); }
+.admin-nav-link[aria-current] { box-shadow: 0 8px 20px rgba(0,0,0,.16); }
 
 .admin-main {
   min-height: calc(100vh - 3rem);
@@ -103,14 +103,8 @@ html { scroll-behavior: smooth; }
   box-shadow: var(--admin-shadow);
   backdrop-filter: saturate(160%) blur(22px);
   -webkit-backdrop-filter: saturate(160%) blur(22px);
-  opacity: 0;
-  transform: translateY(10px) scale(.995);
 }
 
-.admin-body.is-ready .admin-main { animation: admin-enter .55s cubic-bezier(.22,1,.36,1) forwards; }
-.admin-body.is-refreshing .admin-refresh svg { animation: admin-spin .7s linear infinite; }
-.admin-toolbar { position: sticky; top: 14px; z-index: 20; border-radius: 18px; padding: 10px 12px; margin: -10px -12px 28px; background: rgba(255,255,255,.72); backdrop-filter: blur(20px) saturate(180%); -webkit-backdrop-filter: blur(20px) saturate(180%); }
-.admin-refresh:hover { transform: translateY(-1px); box-shadow: 0 8px 22px rgba(0,0,0,.09); }
 .admin-main > h1 { font-family: inherit; font-size: clamp(2rem, 4vw, 3.25rem); font-weight: 650; letter-spacing: -.04em; }
 
 .admin-main :is(section, form, div).rounded-lg,
@@ -120,7 +114,7 @@ html { scroll-behavior: smooth; }
   box-shadow: 0 1px 2px rgba(0,0,0,.025);
   transition: transform .28s cubic-bezier(.22,1,.36,1), box-shadow .28s ease, border-color .28s ease;
 }
-.admin-main :is(section, div).rounded-lg:hover { transform: translateY(-2px); border-color: rgba(0,113,227,.18); box-shadow: 0 14px 35px rgba(0,0,0,.07); }
+.admin-main :is(section, div).rounded-lg:hover { border-color: rgba(0,113,227,.18); box-shadow: 0 14px 35px rgba(0,0,0,.07); }
 .admin-main table { border-collapse: separate; border-spacing: 0; }
 .admin-main tbody tr { transition: background-color .2s ease, transform .2s ease; }
 .admin-main tbody tr:hover { background: rgba(0,113,227,.045); }
@@ -130,20 +124,14 @@ html { scroll-behavior: smooth; }
 .admin-main button[type="submit"], .admin-main a.bg-brand { border-radius: 999px; transition: transform .2s ease, box-shadow .2s ease, filter .2s ease; }
 .admin-main button[type="submit"]:hover, .admin-main a.bg-brand:hover { transform: translateY(-1px); box-shadow: 0 8px 22px rgba(0,0,0,.12); }
 
-@keyframes admin-enter { to { opacity: 1; transform: none; } }
-@keyframes admin-spin { to { transform: rotate(360deg); } }
-
 @media (max-width: 639px) {
   .admin-sidebar { border-radius: 20px; padding: 12px; }
   .admin-main { min-height: auto; border-radius: 22px; }
-  .admin-toolbar { top: 8px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
-  .admin-main { opacity: 1; transform: none; }
-  .admin-body.is-ready .admin-main, .admin-body.is-refreshing .admin-refresh svg { animation: none; }
-  .admin-nav-link, .admin-refresh, .admin-main * { transition-duration: .01ms !important; }
+  .admin-nav-link, .admin-main * { transition-duration: .01ms !important; }
 }
 
 /*
@@ -155,27 +143,17 @@ html { scroll-behavior: smooth; }
   display: none;
 }
 
-/* Replace the legacy payment help copy with the current fixed-amount model. */
-#payments > h2 + p {
-  font-size: 0;
-}
 
-#payments > h2 + p::after {
-  content: 'Configure real payment methods below. Every rail uses the server-calculated product, option and shipping amount; buyers cannot edit the checkout amount.';
-  display: block;
-  font-size: 0.875rem;
-  line-height: 1.25rem;
-  color: #6b7280;
-}
-
-/* The old no-vault warning said Demo was the only fallback. Direct wallets do
-   not use the encrypted key vault, so replace that sentence when the warning exists. */
-#payments > p.border-amber-200.bg-amber-50 {
-  font-size: 0;
-}
-
-#payments > p.border-amber-200.bg-amber-50::after {
-  content: 'SECRETS_KEK is not set, so encrypted API-key fields are unavailable. Alipay, WeChat Pay and USDC direct collection can still be configured below; secret-backed methods require the Worker secret.';
-  font-size: 0.875rem;
-  line-height: 1.25rem;
+.admin-sidebar { max-height: calc(100dvh - 3rem); overflow-y: auto; }
+.admin-nav-group + .admin-nav-group { margin-top: .85rem; }
+.admin-menu-toggle { justify-self: end; }
+.admin-sidebar input:focus-visible + label { outline: 2px solid var(--admin-blue); }
+.admin-software-tabs { display: flex; flex-wrap: wrap; gap: .5rem; margin: .75rem 0 1.25rem; }
+.admin-software-tabs a { padding: .45rem .95rem; border-radius: 99px; font-size: .875rem; color: #374151; }
+.admin-software-tabs a[aria-current] { background: #111827; color: white; }
+.admin-integration { margin-top: 1.5rem; border-top: 1px solid var(--color-line); padding-top: 1rem; }
+.admin-integration > summary { cursor: pointer; font-weight: 600; }
+@media (max-width: 639px) {
+  .admin-sidebar { display: grid; grid-template-columns: 1fr auto; align-items: center; max-height: none; overflow: visible; }
+  .admin-nav { grid-column: 1 / -1; }
 }

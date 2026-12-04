@@ -133,14 +133,23 @@ export async function ancestors(db: D1Database, id: number): Promise<Category[]>
   return results ?? [];
 }
 
-/** Direct product count per category id (products tagged with that category). */
-export async function productCounts(db: D1Database): Promise<Map<number, number>> {
-  const { results } = await db
-    .prepare('SELECT category_id, COUNT(*) AS n FROM product_categories GROUP BY category_id')
-    .all<{ category_id: number; n: number }>();
-  const counts = new Map<number, number>();
-  for (const r of results ?? []) counts.set(r.category_id, r.n);
-  return counts;
+/** A product tagged in two descendants appears once in the storefront listing. */
+export async function productCounts(db: D1Database) {
+  const { results } = await db.prepare(`
+    WITH RECURSIVE tree(root, id) AS (
+      SELECT id, id FROM categories
+      UNION
+      SELECT tree.root, c.id FROM tree JOIN categories c ON c.parent_id = tree.id
+    )
+    SELECT tree.root,
+           COUNT(DISTINCT CASE WHEN tree.id = tree.root THEN p.id END) AS direct,
+           COUNT(DISTINCT CASE WHEN p.active = 1 THEN p.id END) AS visible
+      FROM tree
+      LEFT JOIN product_categories pc ON pc.category_id = tree.id
+      LEFT JOIN products p ON p.id = pc.product_id
+      GROUP BY tree.root
+  `).all<{ root: number; direct: number; visible: number }>();
+  return new Map(results.map(row => [row.root, row]));
 }
 
 /** Categories assigned to a product. */

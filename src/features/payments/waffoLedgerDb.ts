@@ -55,24 +55,38 @@ export async function merchantLedgerSummary(db: D1Database) {
   return { totals: totals.results ?? [], state };
 }
 
-export async function countMerchantPayments(db:D1Database,successfulOnly=false) {
-  const row=await db.prepare(`SELECT COUNT(*) AS n FROM waffo_payment_ledger
-    WHERE store_id=(SELECT store_id FROM waffo_sync_state WHERE id=1)
-      AND (?=0 OR status='succeeded')`).bind(successfulOnly?1:0).first<{n:number}>();
-  return row?.n??0;
+interface LedgerFilters {
+  review?: boolean;
+  currency?: string;
+  payment?: string;
 }
 
-export async function listMerchantPayments(db: D1Database, limit=50, offset=0,successfulOnly=false) {
+// Keep count, pages, and deep links within the store configured for this integration.
+function ledgerFilter(successfulOnly: boolean, filters: LedgerFilters) {
+  const clauses = ['p.store_id = (SELECT store_id FROM waffo_sync_state WHERE id = 1)'];
+  const params: string[] = [];
+  if (successfulOnly || filters.review) clauses.push("p.status = 'succeeded'");
+  if (filters.review) clauses.push("p.match_status != 'matched'");
+  if (filters.currency) { clauses.push('p.currency = ?'); params.push(filters.currency); }
+  if (filters.payment) { clauses.push('p.payment_id = ?'); params.push(filters.payment); }
+  return { where: clauses.join(' AND '), params };
+}
+
+export async function listMerchantPayments(db: D1Database, limit=50, offset=0, successfulOnly=false, filters: LedgerFilters = {}) {
+  const { where, params } = ledgerFilter(successfulOnly, filters);
   const [rows, count] = await Promise.all([
-    db.prepare(`SELECT p.*,o.public_id AS local_public_id FROM waffo_payment_ledger p
+    db.prepare(`SELECT p.*, o.public_id AS local_public_id, s.intent_id AS software_intent
+      FROM waffo_payment_ledger p
       LEFT JOIN orders o ON o.id=p.local_order_id
-      WHERE p.store_id=(SELECT store_id FROM waffo_sync_state WHERE id=1)
-        AND (?=0 OR p.status='succeeded')
+      LEFT JOIN douyinloop_checkout_sessions s ON s.intent_id=p.external_id
+        AND s.state='ready' AND s.provider_session_id IS NOT NULL
+      WHERE ${where}
       ORDER BY p.paid_at DESC,p.payment_id LIMIT ? OFFSET ?`)
-      .bind(successfulOnly?1:0,limit,offset).all<LedgerRow>(),
-    countMerchantPayments(db,successfulOnly),
+      .bind(...params,limit,offset).all<LedgerRow & {software_intent: string | null}>(),
+    db.prepare(`SELECT COUNT(*) AS n FROM waffo_payment_ledger p WHERE ${where}`)
+      .bind(...params).first<{n: number}>(),
   ]);
-  return { rows: rows.results ?? [], count };
+  return { rows: rows.results ?? [], count: count?.n ?? 0 };
 }
 
 export async function merchantPaymentsForOrders(db:D1Database, ids:number[]) {

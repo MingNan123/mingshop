@@ -3,7 +3,10 @@ import { env } from 'cloudflare:workers';
 import AdminLayout from '../../layouts/AdminLayout.astro';
 import { formatPrice, getConfig } from '../../config';
 import { countAllProducts, lowStockProducts } from '../../features/products/db';
-import { listOrders, orderStats, dailyOrderTotals,countOrders } from '../../features/orders/db';
+import { listOrders, orderStats, dailyOrderTotals, countOrders } from '../../features/orders/db';
+import { orderFilterClause, parseOrderFilters } from '../../features/orders/filter';
+import { countFailedOrderEmails } from '../../features/email/failedOrders';
+import { merchantLedgerSummary } from '../../features/payments/waffoLedgerDb';
 import {liveOrderFilter} from '../../features/orders/live';
 import WaffoPaymentSummary from '../../components/WaffoPaymentSummary.astro';
 import { countCustomers } from '../../features/customers/db';
@@ -15,22 +18,34 @@ if (!Astro.locals.settings?.setupComplete) return Astro.redirect('/admin/setup',
 const liveFilter=liveOrderFilter({where:'',params:[]});
 const currency=getConfig().currency.toUpperCase();
 const currencyFilter={where:`${liveFilter.where} AND UPPER(currency)=? AND status!='pending'`,params:[currency]};
-const stats = await orderStats(env.DB,currencyFilter);
-const liveCount=await countOrders(env.DB,liveFilter);
-const productCount = await countAllProducts(env.DB);
-const customerCount = await countCustomers(env.DB,false);
-const daily = await dailyOrderTotals(env.DB, 14,currencyFilter);
-const recent = await listOrders(env.DB, 5,'created_at DESC',0,liveFilter);
-const lowStock = await lowStockProducts(env.DB, 5, 8);
+const fulfillmentQuery = 'status=paid&fulfillment=unfulfilled';
+const needsFulfillment = liveOrderFilter(orderFilterClause(parseOrderFilters(new URLSearchParams(fulfillmentQuery))));
+const [stats, liveCount, productCount, customerCount, daily, recent, lowStock, unfulfilled, ledger, failedEmails] = await Promise.all([
+  orderStats(env.DB, currencyFilter),
+  countOrders(env.DB, liveFilter),
+  countAllProducts(env.DB),
+  countCustomers(env.DB, false),
+  dailyOrderTotals(env.DB, 14, currencyFilter),
+  listOrders(env.DB, 5, 'created_at DESC', 0, liveFilter),
+  lowStockProducts(env.DB, 5, 8),
+  countOrders(env.DB, needsFulfillment),
+  merchantLedgerSummary(env.DB),
+  countFailedOrderEmails(env.DB),
+]);
+const tasks = [
+  {label: '已付款待履约', value: unfulfilled, href: `/admin/orders?${fulfillmentQuery}`},
+  {label: 'Waffo 付款待核对', value: ledger.totals.reduce((sum, total) => sum + total.unmatched, 0), href: '/admin/payments?review=1'},
+  {label: '订单邮件发送失败', value: failedEmails, href: '/admin/email-failures'},
+];
 const onCfg = getConfig().orderNumber;
 
 const cards = [
   {
-    label: `订单净额 · ${currency}`,
+    label: `累计订单净额 · ${currency}`,
     value: formatPrice(stats.revenue_cents),
     sub: stats.refunded_cents > 0 ? `${formatPrice(stats.refunded_cents)} 已退款` : '订单原币金额，不含演示订单',
   },
-  { label: '正式订单', value: String(liveCount), sub: null },
+  { label: '累计正式订单', value: String(liveCount), sub: null },
   { label: '商品', value: String(productCount), sub: null },
   { label: '客户', value: String(customerCount), sub: null },
 ];
@@ -39,7 +54,17 @@ const cards = [
 <AdminLayout title="仪表盘" active="dashboard">
   <h1 class="mb-8 font-serif text-3xl tracking-tight">仪表盘</h1>
 
-  <div class="mb-12 grid grid-cols-2 gap-4 sm:grid-cols-4">
+  <section aria-labelledby="pending-tasks" class="mb-8">
+    <h2 id="pending-tasks" class="mb-3 text-lg font-semibold">待处理</h2>
+    <div class="grid gap-2 sm:grid-cols-3">{tasks.map(task =>
+      <a href={task.href} class="flex items-center justify-between rounded-xl border border-line px-4 py-3 hover:border-accent">
+        <span class="text-sm">{task.label}</span>
+        <span class:list={['font-semibold tabular-nums', task.value > 0 ? 'text-amber-800' : 'text-muted']}>{task.value} <span aria-hidden="true">›</span></span>
+      </a>
+    )}</div>
+  </section>
+  <h2 class="mb-3 text-lg font-semibold">经营概况</h2>
+  <div class="mb-8 grid grid-cols-2 gap-4 sm:grid-cols-4">
     {cards.map((c) => (
       <div class="rounded-lg border border-line p-5">
         <p class="text-xs uppercase tracking-widest text-gray-400">{c.label}</p>
@@ -52,7 +77,7 @@ const cards = [
   <div class="mb-12 rounded-lg border border-line p-5">
     <RevenueChart data={daily} />
   </div>
-  <WaffoPaymentSummary />
+  <WaffoPaymentSummary summary={ledger} />
 
   <div class="grid gap-12 lg:grid-cols-2">
     <section>
@@ -65,7 +90,7 @@ const cards = [
           {recent.map((o) => (
             <tr class="border-b border-line">
               <td class="py-2 pr-4"><a href={`/admin/orders/${o.public_id}`} class="text-accent tabular-nums hover:underline">#{orderReference(o.public_id, o.id, onCfg)}</a></td>
-              <td class="py-2 pr-4 text-gray-500">{o.email ?? '—'}</td>
+              <td class="py-2 pr-2 text-gray-500 wrap-anywhere">{o.email ?? '—'}</td>
               <td class="py-2 text-right tabular-nums">{formatPrice(o.amount_total_cents, o.currency)}</td>
             </tr>
           ))}

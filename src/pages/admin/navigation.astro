@@ -3,6 +3,7 @@ import { env } from 'cloudflare:workers';
 import AdminLayout from '../../layouts/AdminLayout.astro';
 import {
   getMenus,
+  visibleItems,
   MENU_CAPS,
   MAX_MENU_LABEL,
   isMenuTargetType,
@@ -78,19 +79,18 @@ const bothRootLinks = (loc: MenuLocation) =>
 const locations: { key: MenuLocation; title: string; note: string }[] = [
   {
     key: 'header',
-    title: 'Header',
-    note: `Up to ${MENU_CAPS.header} items — the header also holds your logo, search, and cart.`,
+    title: '顶部导航',
+    note: `最多 ${MENU_CAPS.header} 项，与标志、搜索和购物车一起显示。`,
   },
-  { key: 'footer', title: 'Footer', note: `Up to ${MENU_CAPS.footer} items.` },
+  { key: 'footer', title: '底部导航', note: `最多 ${MENU_CAPS.footer} 项。` },
 ];
 ---
 
 <AdminLayout title="Navigation" active="navigation">
   <div class="mb-8">
-    <h1 class="font-serif text-3xl tracking-tight">Navigation</h1>
+    <h1 class="font-serif text-3xl tracking-tight">导航</h1>
     <p class="mt-2 text-sm text-gray-500">
-      Choose what appears in your header and footer. Changes appear on the storefront within a
-      minute.
+      调整链接的位置和顺序后，商城通常会在一分钟内更新。
     </p>
   </div>
 
@@ -262,11 +262,24 @@ const locations: { key: MenuLocation; title: string; note: string }[] = [
             </span>
           </div>
           <p class="mb-4 text-xs text-gray-500">{loc.note}</p>
+          <div class="mb-4 rounded-md bg-gray-50 p-3">
+            <p class="text-xs font-medium text-gray-600">商城显示顺序</p>
+            {visibleItems(menus[loc.key]).length ? (
+              <ol data-menu-preview={loc.key} class="mt-2 flex list-none flex-wrap gap-2">
+                {visibleItems(menus[loc.key]).map(item => (
+                  <li data-preview-item={item.publicId}>
+                    <a href={item.href} target="_blank" rel="noopener" class="inline-block rounded-full border border-line bg-white px-3 py-1 text-sm text-accent">
+                      {item.text}
+                    </a>
+                  </li>
+                ))}
+              </ol>
+            ) : <p class="mt-1 text-sm text-gray-500">这里尚未配置可见的导航链接。</p>}
+          </div>
 
           {bothRootLinks(loc.key) && (
             <p class="mb-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
-              Home and Catalog both point at <code>/</code> right now. They will differ once you
-              set a custom home page in Settings.
+              首页和商品目录目前都指向 <code>/</code>。在商城设置中指定自定义首页后，这两个链接将分别打开对应页面。
             </p>
           )}
 
@@ -352,8 +365,7 @@ const locations: { key: MenuLocation; title: string; note: string }[] = [
                             </button>
                           </div>
                           <p class="mt-1 text-[10px] text-gray-500">
-                            Changes only what this menu shows
-                            {item.targetName ? ` — leave blank to use “${item.targetName}”` : ''}.
+                            仅调整此处的导航文字。{item.targetName && `留空使用“${item.targetName}”。`}
                           </p>
                         </form>
                       </details>
@@ -394,13 +406,14 @@ const locations: { key: MenuLocation; title: string; note: string }[] = [
                       <form
                         method="POST"
                         action="/api/admin/navigation"
-                        onsubmit={`return confirm('Remove ${(item.text || 'this item').replace(/'/g, "\\'")} from the ${loc.title.toLowerCase()} menu?')`}
+                        data-confirm={`确定从${loc.title}移除“${item.text || '此项'}”吗？`}
+                        onsubmit="return confirm(this.dataset.confirm)"
                       >
                         <input type="hidden" name="_action" value="remove" />
                         <input type="hidden" name="id" value={item.publicId} />
                         <button
                           type="submit"
-                          aria-label={`Remove ${item.text || 'item'}`}
+                          aria-label={`移除${item.text || '此项'}`}
                           class="px-1 text-gray-400 hover:text-red-600"
                         >
                           ×
@@ -536,9 +549,16 @@ const locations: { key: MenuLocation; title: string; note: string }[] = [
   // rather than a button that silently does nothing.
   const refreshEnds = (list: HTMLElement) => {
     const rows = [...list.children];
+    const preview = document.querySelector<HTMLOListElement>(`[data-menu-preview="${list.dataset.menuList}"]`);
+    const previewById = new Map(
+      [...(preview?.querySelectorAll<HTMLElement>('[data-preview-item]') ?? [])]
+        .map(item => [item.dataset.previewItem, item] as const),
+    );
     rows.forEach((row, i) => {
-      const up = row.querySelector('button[aria-label="Move up"]') as HTMLButtonElement | null;
-      const down = row.querySelector('button[aria-label="Move down"]') as HTMLButtonElement | null;
+      const previewItem = previewById.get(row.getAttribute('data-menu-item') ?? '');
+      if (previewItem) preview?.appendChild(previewItem);
+      const up = row.querySelector<HTMLInputElement>('input[name="direction"][value="up"]')?.form?.querySelector('button');
+      const down = row.querySelector<HTMLInputElement>('input[name="direction"][value="down"]')?.form?.querySelector('button');
       if (up) up.disabled = i === 0;
       if (down) down.disabled = i === rows.length - 1;
     });

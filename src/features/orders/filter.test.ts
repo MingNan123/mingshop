@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
 import {
   parseOrderFilters,
   orderFilterClause,
@@ -31,6 +32,24 @@ describe('parseOrderFilters', () => {
 });
 
 describe('orderFilterClause', () => {
+  it('resolves all displayed order references, including historical numbers, and keeps email searches literal', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      db.exec(`CREATE TABLE orders (id INTEGER, public_id TEXT, email TEXT, provider_payment_id TEXT, provider_session_id TEXT);
+        CREATE TABLE order_reference_aliases(reference TEXT, order_public_id TEXT);
+        CREATE TABLE waffo_payment_ledger(payment_id TEXT, local_order_id INTEGER, store_id TEXT);
+        CREATE TABLE waffo_sync_state(id INTEGER, store_id TEXT);
+        INSERT INTO orders VALUES (8,'ord_abc1234567','a_%@example.org','PAY_fixture','ORD_fixture'),(9,'ord_abcdefghij','aaa@example.org',NULL,NULL);
+        INSERT INTO order_reference_aliases VALUES ('1023','ord_abc1234567');
+        INSERT INTO waffo_sync_state VALUES (1,'current');
+        INSERT INTO waffo_payment_ledger VALUES ('PAY_legacy',8,'current'),('PAY_other_store',8,'unrelated');`);
+      for (const query of ['#8','ord_abc1234567','ABC1234567','1023','PAY_fixture','ORD_fixture','PAY_legacy','a_%@EXAMPLE.ORG','PAY_other_store']) {
+        const filters = parseOrderFilters(new URLSearchParams({q:query}));
+        const {where,params} = orderFilterClause(filters);
+        expect(db.prepare('SELECT id FROM orders ' + where).all(...params)).toEqual(query === 'PAY_other_store' ? [] : [{id:8}]);
+      }
+    } finally { db.close(); }
+  });
   it('builds no clause when nothing is filtered', () => {
     expect(orderFilterClause(parse(''))).toEqual({ where: '', params: [] });
   });

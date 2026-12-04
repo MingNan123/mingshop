@@ -147,21 +147,33 @@ async function legacyProfiles(db: D1Database): Promise<StablecoinNetworkProfile[
   return candidates.map(normalizeProfile).filter((p): p is StablecoinNetworkProfile => p !== null);
 }
 
-export async function loadStablecoinProfiles(db: D1Database): Promise<StablecoinNetworkProfile[]> {
+export async function loadStablecoinProfileState(db: D1Database) {
   const raw = await readSetting(db, 'stablecoin_networks_json');
-  if (raw) return parseStablecoinProfiles(raw);
-  return legacyProfiles(db);
+  return { raw, profiles: raw ? parseStablecoinProfiles(raw) : await legacyProfiles(db) };
 }
 
-export async function saveStablecoinProfiles(db: D1Database, profiles: StablecoinNetworkProfile[]): Promise<void> {
+export async function loadStablecoinProfiles(db: D1Database): Promise<StablecoinNetworkProfile[]> {
+  return (await loadStablecoinProfileState(db)).profiles;
+}
+
+export async function stablecoinRevision(raw: string | null): Promise<string> {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw ?? ''));
+  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export function serializeStablecoinProfiles(profiles: StablecoinNetworkProfile[]): string {
   const normalized = profiles.map(normalizeProfile).filter((p): p is StablecoinNetworkProfile => p !== null).slice(0, MAX_PROFILES);
   if (normalized.length !== profiles.length) throw new Error('One or more stablecoin network profiles are invalid.');
   const ids = new Set(normalized.map((p) => p.id));
   if (ids.size !== normalized.length) throw new Error('Stablecoin network profile IDs must be unique.');
+  return JSON.stringify(normalized);
+}
+
+export async function saveStablecoinProfiles(db: D1Database, profiles: StablecoinNetworkProfile[]): Promise<void> {
   await db.prepare(
     `INSERT INTO settings (key,value) VALUES ('stablecoin_networks_json',?)
      ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=datetime('now')`,
-  ).bind(JSON.stringify(normalized)).run();
+  ).bind(serializeStablecoinProfiles(profiles)).run();
 }
 
 export function parseStablecoinSnapshot(raw: string | null | undefined): StablecoinNetworkProfile | null {

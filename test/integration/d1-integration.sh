@@ -368,4 +368,6 @@ for route in 'express?product_id=prod_012345abcd' 'api/cart'; do
   [[ "$linked_headers" == *'303'* && "$linked_headers" == *'/software/example'* ]] || { echo "D1 integration failed: package link not preserved by $route" >&2; exit 1; }
 done
 
+node test/integration/settings.mjs "$test_port"
+
 echo "D1 integration passed: clean migrations + catalog/cache + USDC/USDT checkout/network locking"

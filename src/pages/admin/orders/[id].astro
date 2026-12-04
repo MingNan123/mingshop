@@ -3,6 +3,8 @@ import { env } from 'cloudflare:workers';
 import AdminLayout from '../../../layouts/AdminLayout.astro';
 import { formatPrice, formatDate, getConfig } from '../../../config';
 import { getOrderByPublicId, listOrderItemsWithImages, listOrderInventoryExceptions } from '../../../features/orders/db';
+import { orderPaymentLabel } from '../../../features/orders/filter';
+import { queryHref } from '../../../pagination';
 import { orderReference } from '../../../features/orders/number';
 import { CARRIERS, carrierName, trackingUrl } from '../../../features/orders/tracking';
 import { getSecret } from '../../../features/secrets/store';
@@ -39,7 +41,8 @@ if (!order) {
 const num = orderReference(order.public_id, order.id, getConfig().orderNumber);
 // Human label for the rail the order was paid on (NULL = legacy/unknown).
 const PAYMENT_LABELS: Record<string, string> = {
-  stripe: 'Card (Stripe)',
+  waffo: 'Waffo',
+  stripe: '银行卡 (Stripe)',
   lightning: 'Lightning',
   opennode: 'Bitcoin (OpenNode)',
   alipay: 'Alipay direct',
@@ -155,17 +158,17 @@ const willEmailCustomer =
   !!(await getEmailProvider(Astro.locals.settings ?? (await getStoreSettings(env.DB))));
 ---
 
-<AdminLayout title={`Order #${num}`} active="orders">
+<AdminLayout title={`订单 #${num}`} active="orders">
   <a
     href="/admin/orders"
     class="text-xs uppercase tracking-widest text-gray-400 hover:text-brand"
   >
-    &larr; Back to orders
+    &larr; 返回订单
   </a>
   {/* Refund controls all live in the Refunds panel below, so the one button
       that moves money can't sit next to bookkeeping ones that don't. */}
   <div class="mt-4 mb-8">
-    <h1 class="font-serif text-3xl tracking-tight">Order #{num}</h1>
+    <h1 class="font-serif text-3xl tracking-tight">订单 #{num}</h1>
   </div>
 
   {
@@ -204,7 +207,7 @@ const willEmailCustomer =
   <dl class="mb-8 grid grid-cols-2 gap-x-8 gap-y-3 text-sm sm:max-w-lg">
     <div>
       <dt class="text-xs uppercase tracking-widest text-gray-400">Status</dt>
-      <dd class="font-medium">{order.status}</dd>
+      <dd class="font-medium">{orderPaymentLabel(order)}</dd>
     </div>
     <div>
       <dt class="text-xs uppercase tracking-widest text-gray-400">Placed</dt>
@@ -271,8 +274,14 @@ const willEmailCustomer =
       <dd>{paymentLabel}</dd>
     </div>
     <div class="col-span-2">
-      <dt class="text-xs uppercase tracking-widest text-gray-400">Payment reference</dt>
+      <dt class="text-xs uppercase tracking-widest text-gray-400">支付渠道订单号</dt>
       <dd class="font-mono text-xs break-all">{order.provider_session_id ?? '—'}</dd>
+      {order.provider_payment_id && <Fragment>
+        <dt class="mt-2 text-xs text-gray-500">支付交易号</dt>
+        <dd class="break-all font-mono text-xs">{order.payment_method === 'waffo'
+          ? <a class="text-accent hover:underline" href={queryHref('/admin/payments', {payment:order.provider_payment_id, status:'all'})}>{order.provider_payment_id} · 查看对账</a>
+          : order.provider_payment_id}</dd>
+      </Fragment>}
     </div>
   </dl>
 

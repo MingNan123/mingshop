@@ -4,7 +4,8 @@ import AdminLayout from '../../layouts/AdminLayout.astro';
 import WaffoPaymentSummary from '../../components/WaffoPaymentSummary.astro';
 import Pagination from '../../components/Pagination.astro';
 import {formatPrice,formatDate,getConfig} from '../../config';
-import {listMerchantPayments,countMerchantPayments} from '../../features/payments/waffoLedgerDb';
+import {orderReference} from '../../features/orders/number';
+import {listMerchantPayments} from '../../features/payments/waffoLedgerDb';
 import {paginate,queryHref,requestedPage} from '../../pagination';
 import BinancePanel from '../../features/payments/BinancePanel.astro';
 import BinanceLedger from '../../features/payments/BinanceLedger.astro';
@@ -96,14 +97,20 @@ const binancePagination = paginate(Astro.url.searchParams, binanceLedger?.count 
 if (binanceLedger && binanceLedger.count > 0 && binancePagination.offset !== initialBinanceOffset) {
   binanceLedger = await loadBinanceLedger(env.DB, { ...binanceFilters, offset: binancePagination.offset });
 }
-const successfulOnly=Astro.url.searchParams.get('status')!=='all';
-const ledger = !isBinance ? await (async () => {
-  const matchCount=await countMerchantPayments(env.DB,successfulOnly);
-  const {page,totalPages,offset}=paginate(Astro.url.searchParams,matchCount,50);
-  const {rows,count}=await listMerchantPayments(env.DB,50,offset,successfulOnly);
-  return { page, totalPages, rows, count };
-})() : null;
-const { rows, count, page, totalPages } = ledger ?? { rows: [], count: 0, page: 1, totalPages: 1 };
+const review = Astro.url.searchParams.get('review') === '1';
+const currency = Astro.url.searchParams.get('currency')?.trim().toUpperCase() || undefined;
+const payment = Astro.url.searchParams.get('payment')?.trim().slice(0, 256) || undefined;
+const successfulOnly = !payment && Astro.url.searchParams.get('status') !== 'all';
+const ledgerFilters = {review, currency, payment};
+const filterQuery = {review: review ? '1' : undefined, currency, payment, status: successfulOnly ? undefined : 'all'};
+const initialOffset = (requestedPage(Astro.url.searchParams, 10_000) - 1) * 50;
+let ledger = isBinance ? null : await listMerchantPayments(env.DB,50,initialOffset,successfulOnly,ledgerFilters);
+const {page,totalPages,offset} = paginate(Astro.url.searchParams,ledger?.count ?? 0,50,10_000);
+if (ledger && ledger.count > 0 && offset !== initialOffset) {
+  ledger = await listMerchantPayments(env.DB,50,offset,successfulOnly,ledgerFilters);
+}
+const {rows,count} = ledger ?? {rows:[],count:0};
+const orderNumbers = getConfig().orderNumber;
 const timeZone=Astro.locals.settings?.timeZone??getConfig().timeZone;
 const statusNames:Record<string,string>={succeeded:'付款成功',failed:'付款失败',pending:'等待付款',processing:'处理中',expired:'已过期',canceled:'已取消'};
 const matchNames:Record<string,string>={matched:'核对一致',unmatched:'未匹配商店订单',amount_mismatch:'订单金额不一致',reference_mismatch:'交易编号不一致'};
@@ -123,29 +130,42 @@ const message=Astro.url.searchParams.get('message');
   </Fragment> : <Fragment>
   {message && <p class="mb-5 rounded-md border border-line p-3 text-sm" role="status">{message}</p>}
   <WaffoPaymentSummary />
-  <div class="mb-3 flex flex-wrap justify-between gap-3 text-sm">
-    <h2 class="font-semibold">{successfulOnly?'成功付款记录':'全部商户交易'} · {count} 笔</h2>
-    <a class="text-accent hover:underline" href={successfulOnly?'/admin/payments?status=all':'/admin/payments'}>{successfulOnly?'查看全部交易（含失败和未付款）':'仅查看成功付款'}</a>
-  </div>
+  <nav aria-label="Waffo 付款筛选" class="mb-4 flex flex-wrap gap-3 text-sm">
+    <a href="/admin/payments" aria-current={successfulOnly && !review && !currency ? 'page' : undefined}>成功付款</a>
+    <a href="/admin/payments?review=1" aria-current={review ? 'page' : undefined}>待核对</a>
+    <a href="/admin/payments?status=all" aria-current={!successfulOnly && !review && !payment ? 'page' : undefined}>全部交易</a>
+  </nav>
+  <h2 class="mb-3 text-sm font-semibold">{payment ? '指定交易' : review ? '待核对付款' : successfulOnly ? '成功付款记录' : '全部商户交易'}{currency && ` · ${currency}`} · {count} 笔</h2>
   <div class="overflow-x-auto">
     <table class="admin-table w-full text-left text-sm">
       <thead><tr class="border-b border-line text-xs text-gray-500">
-        <th class="p-3">时间</th><th class="p-3">商店订单</th><th class="p-3">Waffo 交易号</th>
+        <th class="p-3">时间</th><th class="p-3">订单来源</th><th class="p-3">Waffo 交易号</th>
         <th class="p-3">订单原币金额</th><th class="p-3">客户实付</th><th class="p-3">已退款</th><th class="p-3">付款状态</th><th class="p-3">核对结果</th>
       </tr></thead>
       <tbody>{rows.map(row=><tr class="border-b border-line">
-        <td class="p-3 whitespace-nowrap">{formatDate(row.paid_at,undefined,timeZone)}</td>
-        <td class="p-3">{row.local_public_id ? <a class="text-accent hover:underline" href={`/admin/orders/${row.local_public_id}`}>#{row.local_order_id}</a> : <span class="text-gray-500">{row.external_id??'—'}</span>}</td>
-        <td class="p-3 font-mono text-xs" title={row.provider_order_id}>{row.payment_id}</td>
-        <td class="p-3 tabular-nums whitespace-nowrap">{formatPrice(row.order_amount_minor,row.order_currency)} {row.order_currency}</td>
-        <td class="p-3 tabular-nums whitespace-nowrap">{row.status==='succeeded' ? `${formatPrice(row.amount_minor,row.currency)} ${row.currency}` : '—'}</td>
-        <td class="p-3 tabular-nums whitespace-nowrap">{row.status!=='succeeded' ? '—' : row.refunded_minor===null ? '待核对' : formatPrice(row.refunded_minor,row.currency)}</td>
-        <td class="p-3 whitespace-nowrap">{statusNames[row.status]??row.status}</td>
-        <td class:list={['p-3 whitespace-nowrap',row.status!=='succeeded'?'text-gray-500':row.match_status==='matched'?'text-green-700':'text-amber-800']}>{row.status!=='succeeded'?'未成功付款，无需入账':matchNames[row.match_status]??row.match_status}</td>
+        <td data-label="时间" class="p-3 whitespace-nowrap">{formatDate(row.paid_at,undefined,timeZone)}</td>
+        <td data-label="订单来源" class="break-all p-3">
+          {row.local_public_id && row.local_order_id
+            ? <a class="text-accent hover:underline" href={`/admin/orders/${row.local_public_id}`}>#{orderReference(row.local_public_id,row.local_order_id,orderNumbers)}</a>
+            : row.software_intent
+              ? <Fragment><a class="text-accent hover:underline" href="/admin/douyinloop">DouyinLoop 授权</a><small class="block">{row.software_intent}</small></Fragment>
+              : <span class="text-gray-500">{row.external_id ?? '来源待查'}</span>}
+        </td>
+        <td data-label="Waffo 交易号" class="break-all p-3 font-mono text-xs"><a href={queryHref('/admin/payments',{payment:row.payment_id})} title={row.provider_order_id} class="text-accent hover:underline">{row.payment_id}</a></td>
+        <td data-label="订单金额" class="p-3 tabular-nums whitespace-nowrap">{formatPrice(row.order_amount_minor,row.order_currency)} {row.order_currency}</td>
+        <td data-label="客户实付" class="p-3 tabular-nums whitespace-nowrap">{row.status==='succeeded' ? `${formatPrice(row.amount_minor,row.currency)} ${row.currency}` : '—'}</td>
+        <td data-label="已退款" class="p-3 tabular-nums whitespace-nowrap">{row.status!=='succeeded' ? '—' : row.refunded_minor===null ? '待核对' : formatPrice(row.refunded_minor,row.currency)+' '+row.currency}</td>
+        <td data-label="付款状态" class="p-3 whitespace-nowrap">{statusNames[row.status]??row.status}</td>
+        <td data-label="核对结果" class:list={['p-3',row.status!=='succeeded'?'text-gray-500':row.match_status==='matched'?'text-green-700':'text-amber-800']}>{row.status!=='succeeded'?'未成功付款，无需入账':row.software_intent && row.match_status==='unmatched' ? '已识别授权来源，金额与交付待核对' : matchNames[row.match_status]??row.match_status}</td>
       </tr>)}</tbody>
     </table>
-    {rows.length===0 && <p class="py-10 text-center text-gray-500">完成同步后，商户交易会显示在这里。</p>}
+    {rows.length===0 && <p role="status" class="py-10 text-center text-gray-500">{review ? '当前没有符合条件的待核对付款。' : payment ? '没有找到这笔商户交易。' : '当前没有交易记录。'}</p>}
   </div>
-  <Pagination page={page} totalPages={totalPages} hrefFor={(p:number)=>queryHref('/admin/payments',{status:successfulOnly?undefined:'all',page:p>1?p:undefined})} />
+  <Pagination page={page} totalPages={totalPages} hrefFor={(p:number)=>queryHref('/admin/payments',{...filterQuery,page:p>1?p:undefined})} />
   </Fragment>}
 </AdminLayout>
+
+<style>
+  nav[aria-label="Waffo 付款筛选"] a { padding: .4rem .8rem; border-radius: .6rem; }
+  nav[aria-label="Waffo 付款筛选"] [aria-current="page"] { background: #e8effa; color: #17427f; font-weight: 600; }
+</style>

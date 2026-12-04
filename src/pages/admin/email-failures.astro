@@ -1,0 +1,32 @@
+---
+import { env } from 'cloudflare:workers';
+import AdminLayout from '../../layouts/AdminLayout.astro';
+import Pagination from '../../components/Pagination.astro';
+import { paginate } from '../../pagination';
+import { countFailedOrderEmails, listFailedOrderEmails } from '../../features/email/failedOrders';
+import { emailDeliveryError } from '../../features/email/deliveryError';
+import { orderReference } from '../../features/orders/number';
+import { getConfig } from '../../config';
+
+const total = await countFailedOrderEmails(env.DB);
+const { page, pageSize, totalPages, offset } = paginate(Astro.url.searchParams, total, 30);
+const { results } = await listFailedOrderEmails(env.DB, pageSize, offset);
+const labels: Record<string, string> = {
+  'customer-receipt': '客户订单确认', 'owner-notification': '商户新订单提醒', 'order-shipped': '发货通知',
+};
+---
+<AdminLayout title="订单邮件发送失败" active="dashboard">
+  <a href="/admin" class="text-sm text-accent">← 仪表盘</a>
+  <h1 class="my-4 text-3xl font-semibold">订单邮件发送失败</h1>
+  <a href="/admin/settings?panel=email#email" class="text-sm text-accent">打开邮箱设置与发送测试</a>
+  {total === 0 && <p class="my-6 text-sm text-muted">目前没有发送失败的订单邮件。</p>}
+  <ul class="mt-5 divide-y divide-line">{results.map(row =>
+    <li class="py-4 text-sm">
+      <a href={`/admin/orders/${row.public_id}`} class="font-semibold text-accent">#{orderReference(row.public_id, row.id, getConfig().orderNumber)}</a>
+      <span class="ml-2">{labels[row.kind] ?? '订单访问链接'}</span>
+      <p class="mt-2">{row.state === 'dead' ? '已停止重试' : '等待自动重试'} · 已尝试 {row.attempts} 次</p>
+      <p class="mt-1 break-words text-muted">{emailDeliveryError(row.last_error)}</p>
+    </li>
+  )}</ul>
+  <Pagination page={page} totalPages={totalPages} hrefFor={p => `/admin/email-failures?page=${p}`} />
+</AdminLayout>
