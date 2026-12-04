@@ -6,9 +6,12 @@ import AdminLayout from '../../layouts/AdminLayout.astro';
 import { loadStablecoinProfiles } from '../../features/payments/stablecoin-networks';
 import { prepareBinanceNetworks, applyBinanceNetworks } from '../../features/payments/binance-setup';
 import { reconcileBinancePayments } from '../../features/payments/binance-reconciliation';
+import { BinanceApiError } from '../../features/payments/binance-api';
 
 Astro.response.headers.set('Cache-Control', 'private, no-store');
-Astro.response.headers.set('Referrer-Policy', 'no-referrer');
+// This authenticated admin URL has no capability token. Native form POSTs
+// need their same-origin Origin header to pass Astro and the explicit CSRF gate.
+Astro.response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
 
 const configured = Boolean(env.BINANCE_API_KEY?.trim() && env.BINANCE_API_SECRET?.trim());
 let preview: Awaited<ReturnType<typeof prepareBinanceNetworks>> | null = null;
@@ -44,10 +47,13 @@ if (Astro.request.method === 'POST') {
         await applyBinanceNetworks(env.DB, preview);
         return Astro.redirect('/admin/binance?status=applied', 303);
       }
-    } catch {
+    } catch (error) {
       // Never place provider response bodies, credentials, or financial records
       // in the page, URL, or application logs.
       errorText = '币安核验暂未完成。请检查密钥是否只允许读取、IP 限制是否符合部署环境，以及币安服务是否可用，然后重试。';
+      if (error instanceof BinanceApiError) {
+        errorText += ` (HTTP ${error.httpStatus ?? '-'}; code ${error.code ?? '-'})`;
+      }
     }
   }
 }
