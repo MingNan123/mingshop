@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { WaffoPancake, verifyWebhook } from '@waffo/pancake-ts';
+export { verifyWebhook };
 import type { TaxCategory } from '@waffo/pancake-ts';
 import { currencyDecimals, toMajorUnits } from '../../money';
 import type { PaidOrderInput, ShippingAddress } from '../orders/db';

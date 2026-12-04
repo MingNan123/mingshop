@@ -1,4 +1,5 @@
 import type { ProductFields } from './db';
+import { purchaseUrl } from './purchaseLink';
 import { toMinorUnits } from '../../money';
 import { toGrams, type WeightUnit } from '../shipping/weight';
 import { productTranslationsFromForm } from './translations';
@@ -49,6 +50,9 @@ export function parseProductForm(
   // Scale by the chosen currency's minor units (so 1000 JPY stores as 1000, not 100000).
   const price_cents = toMinorUnits(price, currency);
   const description = String(form.get('description') ?? '').trim() || null;
+  const requestedPurchaseUrl = String(form.get('purchase_url') ?? '').trim();
+  const purchase_url = purchaseUrl(requestedPurchaseUrl);
+  if (requestedPurchaseUrl && !purchase_url) return { error: '购买链接须为 HTTPS 地址或站内路径，不能包含账号、密码或空白字符。' };
   const translations_json = productTranslationsFromForm(form);
   // Unchecked checkboxes submit nothing, so absence means inactive.
   const active = form.get('active') != null ? 1 : 0;
@@ -72,7 +76,7 @@ export function parseProductForm(
   }
 
   return {
-    data: { name, description, translations_json, price_cents, currency, stock, display_stock, display_sold, active, weight_grams, requires_shipping, collect_email, collect_name, collect_virtual_region },
+    data: { name, description, purchase_url, translations_json, price_cents, currency, stock, display_stock, display_sold, active, weight_grams, requires_shipping, collect_email, collect_name, collect_virtual_region },
   };
 }
 

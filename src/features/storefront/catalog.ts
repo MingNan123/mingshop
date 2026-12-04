@@ -150,6 +150,7 @@ export async function loadCatalogPage(
         currency: options.currency,
         sizes: CARD_SIZES,
         priority: index === 0,
+        introductionOnly: options.base === '/' && (product.slug === 'wetask' || product.slug === 'douyin-product'),
       }),
     ),
     sort: buildSortModel(options.base, sort, dir),

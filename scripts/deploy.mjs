@@ -22,6 +22,17 @@ console.log(`Deploying theme: ${theme.id} (from ${theme.source})`);
 
 
 function run(command, args) {
+  // Invoke the locked package entry directly: Windows cannot spawn npx.cmd
+  // without a shell, and these fixed operations do not need shell parsing.
+  if (command === 'npx') {
+    const [packageName, ...rest] = args;
+    const directory = resolve(root, 'node_modules', packageName);
+    const metadata = JSON.parse(readFileSync(resolve(directory, 'package.json'), 'utf8'));
+    const entry = typeof metadata.bin === 'string' ? metadata.bin : metadata.bin?.[packageName];
+    if (!entry) throw new Error(`Missing installed command: ${packageName}`);
+    command = process.execPath;
+    args = [resolve(directory, entry), ...rest];
+  }
   const result = spawnSync(command, args, {
     cwd: root,
     env: process.env,
@@ -149,7 +160,7 @@ const ops = {
   build: () => run('npx', ['astro', 'build']),
   loadCacheConfig: () => deploymentCacheConfig(),
   migrate: () => run('npx', ['wrangler', 'd1', 'migrations', 'apply', 'DB', '--remote']),
-  deploy: () => run('npx', ['wrangler', 'deploy']),
+  deploy: () => run('npx', ['wrangler', 'deploy', '--keep-vars']),
   purge: (cacheConfig) => purgeAfterDeploy(cacheConfig.origin, cacheConfig.secret),
 };
 

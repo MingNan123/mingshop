@@ -4,6 +4,7 @@ import { env } from 'cloudflare:workers';
 import Layout from '../layouts/Layout.astro';
 import { formatPrice } from '../config';
 import { getProductByPublicId } from '../features/products/db';
+import { purchaseUrl } from '../features/products/purchaseLink';
 import { listVariants, getExtrasByPublicIds } from '../features/products/variants';
 import { parsePublicId } from '../features/ids/publicId.ts';
 import { lineUnitPriceCents } from '../features/cart/key';
@@ -31,6 +32,7 @@ let backHref = '/';
 if (isBuyNow && productPublicId) {
   const product = await getProductByPublicId(env.DB, productPublicId);
   if (!product || !product.active) return Astro.redirect('/', 303);
+  if (product.purchase_url) return Astro.redirect(purchaseUrl(product.purchase_url) ?? `/products/${product.slug}`, 303);
   backHref = `/products/${product.slug}`;
   const variantPublicId = parsePublicId(fld('variant_id'), 'variant');
   const extraPublicIds = (isPost ? form!.getAll('extra') : Astro.url.searchParams.getAll('extra'))

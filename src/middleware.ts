@@ -289,7 +289,12 @@ const SECURITY_HEADERS: Record<string, string> = {
  *  (e.g. a Response.redirect to a payment provider, or a Cache API hit). */
 function withSecurityHeaders(res: Response): Response {
   try {
-    for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.headers.set(k, v);
+    for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+      // Capability pages deliberately suppress the entire referrer; the global
+      // default must not weaken their stricter route-specific policy.
+      if (k === 'referrer-policy' && res.headers.get(k) === 'no-referrer') continue;
+      res.headers.set(k, v);
+    }
     return res;
   } catch {
     const rebuilt = new Response(res.body, {
@@ -297,7 +302,10 @@ function withSecurityHeaders(res: Response): Response {
       statusText: res.statusText,
       headers: new Headers(res.headers),
     });
-    for (const [k, v] of Object.entries(SECURITY_HEADERS)) rebuilt.headers.set(k, v);
+    for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+      if (k === 'referrer-policy' && rebuilt.headers.get(k) === 'no-referrer') continue;
+      rebuilt.headers.set(k, v);
+    }
     return rebuilt;
   }
 }

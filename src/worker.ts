@@ -7,11 +7,14 @@ import {
 } from './features/orders/reservations';
 import { getSetting } from './features/settings/db';
 import { sweepStablecoinPayments } from './features/payments/stablecoin-watcher';
+import { reconcileBinancePayments } from './features/payments/binance-reconciliation';
 import { scheduledOrigin } from './features/http/origin';
 import { processProductTranslation } from './features/products/autoTranslate';
 import { purgeCacheTags } from './features/cache/purge';
 import { CACHE_TAG } from './features/cache/tags';
 import { syncWaffoPayments } from './features/payments/waffoSync';
+import { runAgentMaintenance } from './features/software/douyinloop-agent-maintenance';
+import { runCustomerLaunch } from './features/software/douyinloop-customer-launch';
 
 async function releaseExpiredUsdtReservations(): Promise<void> {
   const { results } = await env.DB.prepare(
@@ -25,6 +28,17 @@ async function releaseExpiredUsdtReservations(): Promise<void> {
   }
 }
 
+async function runBinanceOnly(): Promise<void> {
+  if (!env.BINANCE_API_KEY || !env.BINANCE_API_SECRET) return;
+  const origin = scheduledOrigin(env.CANONICAL_ORIGIN, await getSetting(env.DB, 'store_url'));
+  if (!origin) return;
+  try {
+    await reconcileBinancePayments(env.DB, origin, { apiKey: env.BINANCE_API_KEY, apiSecret: env.BINANCE_API_SECRET });
+  } catch {
+    console.error('Scheduled Binance deposit verification deferred');
+  }
+}
+
 async function runScheduledSweeps(): Promise<void> {
   const db = env.DB;
   const origin = scheduledOrigin(env.CANONICAL_ORIGIN, await getSetting(db, 'store_url'));
@@ -32,6 +46,7 @@ async function runScheduledSweeps(): Promise<void> {
   // Verify chain payments before releasing expired inventory. A transfer that
   // landed near the end of a reservation window must get a chance to settle first.
   if (origin) {
+    await runBinanceOnly();
     try {
       await sweepStablecoinPayments(db, origin);
     } catch (err) {
@@ -57,6 +72,16 @@ async function runScheduledSweeps(): Promise<void> {
     // The dashboard retains the actionable provider error and last good data.
     console.error('Scheduled Waffo payment reconciliation failed');
   }
+  try {
+    await runAgentMaintenance(db);
+  } catch {
+    console.error('Scheduled DouyinLoop operator maintenance unconfirmed');
+  }
+  try {
+    await runCustomerLaunch(db);
+  } catch {
+    console.error('Scheduled DouyinLoop customer launch unconfirmed');
+  }
   // Translation work follows payment/inventory sweeps so inference latency
   // cannot postpone payment confirmation or reservation cleanup.
   if (env.AI) {
@@ -70,7 +95,10 @@ async function runScheduledSweeps(): Promise<void> {
 
 export default {
   fetch: handle,
-  scheduled(_controller, _env, ctx) {
-    ctx.waitUntil(runScheduledSweeps());
+  scheduled(controller, _env, ctx) {
+    // Account receipt verification runs each minute. Existing inventory/email,
+    // software maintenance and AI jobs retain their five-minute cadence.
+    ctx.waitUntil(Math.floor(controller.scheduledTime / 60_000) % 5 === 0
+      ? runScheduledSweeps() : runBinanceOnly());
   },
 } satisfies ExportedHandler<Cloudflare.Env>;

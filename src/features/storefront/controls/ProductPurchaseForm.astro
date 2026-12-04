@@ -28,6 +28,8 @@ const { model } = Astro.props;
 const showAny = model.showAddToCart || model.showBuyNow;
 ---
 
+{model.purchaseUrl && <a href={model.purchaseUrl} class="mt-8 inline-flex items-center justify-center rounded-md bg-brand px-6 py-3 text-sm font-semibold text-on-brand transition hover:bg-brand-hover">选择套餐并购买 ↗</a>}
+
 {
   showAny &&
     (model.hasOptions ? (

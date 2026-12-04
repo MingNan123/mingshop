@@ -1,0 +1,17 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { currentDouyinShop } from '../../features/software/douyin-retirement';
+export const prerender = false;
+const target = currentDouyinShop(Astro.url);
+if (Astro.url.searchParams.get('paid') !== '1') return Astro.redirect(target, 303);
+Astro.response.headers.set('Cache-Control', 'no-store');
+---
+<Layout title="抖音历史订单 · 付款核对">
+  <section class="mx-auto max-w-3xl px-5 py-16">
+    <h1 class="text-3xl font-semibold">正在核对历史付款</h1>
+    <p class="mt-6 leading-8 text-muted">返回此页面不会直接发卡。已创建付款继续由服务端核对，确认后将卡密发送到支付时使用的邮箱。也请检查垃圾邮件。</p>
+    <p class="mt-4 leading-8 text-muted">已有订单、订阅续期、退款和原卡授权继续按原有记录处理，请勿为核对结果重复购买。</p>
+    <a class="mt-7 inline-block rounded border border-line px-5 py-3" href={target}>前往当前 DouyinLoop 授权商城</a>
+    <p class="mt-6 text-sm text-muted">收卡问题请联系 <a class="underline" href="mailto:support@mingshop123.com">support@mingshop123.com</a>。</p>
+  </section>
+</Layout>

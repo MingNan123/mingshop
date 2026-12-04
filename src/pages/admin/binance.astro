@@ -1,0 +1,122 @@
+---
+export const prerender = false;
+
+import { env } from 'cloudflare:workers';
+import AdminLayout from '../../layouts/AdminLayout.astro';
+import { loadStablecoinProfiles } from '../../features/payments/stablecoin-networks';
+import { prepareBinanceNetworks, applyBinanceNetworks } from '../../features/payments/binance-setup';
+import { reconcileBinancePayments } from '../../features/payments/binance-reconciliation';
+
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+Astro.response.headers.set('Referrer-Policy', 'no-referrer');
+
+const configured = Boolean(env.BINANCE_API_KEY?.trim() && env.BINANCE_API_SECRET?.trim());
+let preview: Awaited<ReturnType<typeof prepareBinanceNetworks>> | null = null;
+let errorText = '';
+const notices: Record<string, string> = {
+  applied: '币安收款网络已更新。新订单使用新的收款配置，已生成的付款请求仍按原配置核对。',
+  reconciled: '本次入账核对已完成。符合入账条件的订单已交给订单流程处理；未确认的付款继续等待。',
+};
+const notice = notices[Astro.url.searchParams.get('status') ?? ''] ?? '';
+
+if (Astro.request.method === 'POST') {
+  // Admin authentication is enforced by middleware; also require a same-origin
+  // form submission before using the account's read-only credentials.
+  if (Astro.request.headers.get('Origin') !== Astro.url.origin) {
+    return new Response('不允许跨站提交。', { status: 403, headers: { 'Cache-Control': 'no-store' } });
+  }
+  const form = await Astro.request.formData();
+  const action = String(form.get('action') ?? '');
+  if (!['check', 'apply', 'reconcile'].includes(action)) {
+    return new Response('无效操作。', { status: 400, headers: { 'Cache-Control': 'no-store' } });
+  }
+  if (!configured) {
+    errorText = '请先在该 Worker 的生产环境添加两个币安 Secret。';
+  } else {
+    const credentials = { apiKey: env.BINANCE_API_KEY!, apiSecret: env.BINANCE_API_SECRET! };
+    try {
+      if (action === 'reconcile') {
+        await reconcileBinancePayments(env.DB, Astro.url.origin, credentials);
+        return Astro.redirect('/admin/binance?status=reconciled', 303);
+      }
+      preview = await prepareBinanceNetworks(credentials);
+      if (action === 'apply') {
+        await applyBinanceNetworks(env.DB, preview);
+        return Astro.redirect('/admin/binance?status=applied', 303);
+      }
+    } catch {
+      // Never place provider response bodies, credentials, or financial records
+      // in the page, URL, or application logs.
+      errorText = '币安核验暂未完成。请检查密钥是否只允许读取、IP 限制是否符合部署环境，以及币安服务是否可用，然后重试。';
+    }
+  }
+}
+
+const savedProfiles = (await loadStablecoinProfiles(env.DB)).filter(profile => profile.verification === 'binance');
+---
+
+<AdminLayout title="币安收款核验" active="payments">
+  <div class="mb-6 flex flex-wrap items-start justify-between gap-4">
+    <div>
+      <h1 class="text-2xl font-semibold">币安收款核验</h1>
+      <p class="mt-2 max-w-3xl text-sm leading-7 text-muted">核对 USDT、USDC 的充币网络和收款地址，并等待币安确认入账后完成订单。</p>
+    </div>
+    <a href="/admin/settings#payments" class="rounded-lg border border-line px-4 py-2 text-sm hover:bg-surface">返回支付设置</a>
+  </div>
+
+  {notice && <p role="status" class="mb-5 rounded-xl border border-brand/30 bg-brand/5 p-4 text-sm leading-7">{notice}</p>}
+  {errorText && <p role="alert" class="mb-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm leading-7 text-red-800">{errorText}</p>}
+
+  <section class="mb-6 rounded-xl border border-line bg-surface p-5">
+    <h2 class="text-base font-semibold">连接状态</h2>
+    <p class="mt-2 text-sm leading-7">{configured ? '两个 Secret 均已配置。点击下方按钮验证连接和读取权限。' : '尚未完整配置币安 API Secret。'}</p>
+    <p class="mt-2 text-xs leading-6 text-muted">密钥保存在 Cloudflare Worker 的生产环境中，本页只显示是否已配置。仅使用读取权限，交易、提现和划转权限应保持关闭。</p>
+    <form method="POST" class="mt-4 flex flex-wrap gap-3">
+      <button name="action" value="check" disabled={!configured} class="rounded-lg border border-line bg-white px-4 py-2 text-sm font-medium hover:border-brand disabled:cursor-not-allowed disabled:opacity-50">验证连接并预览网络</button>
+      <button name="action" value="reconcile" disabled={!configured || savedProfiles.length === 0} class="rounded-lg border border-line bg-white px-4 py-2 text-sm font-medium hover:border-brand disabled:cursor-not-allowed disabled:opacity-50">立即核对入账</button>
+    </form>
+  </section>
+
+  {preview && <section class="mb-6 rounded-xl border border-line p-5">
+    <h2 class="text-base font-semibold">本次可接入的网络</h2>
+    <p class="mt-2 text-sm leading-7 text-muted">连接和只读权限已通过核验。下面仅列出该币安账户当前允许充币、且地址验证通过的网络。</p>
+    <div class="mt-4 overflow-x-auto">
+      <table class="w-full min-w-[620px] text-left text-sm">
+        <caption class="sr-only">币安收款网络预览</caption>
+        <thead class="bg-surface"><tr><th scope="col" class="p-3">币种</th><th scope="col" class="p-3">网络</th><th scope="col" class="p-3">收款地址</th><th scope="col" class="p-3">最低充币参考</th></tr></thead>
+        <tbody>{preview.profiles.map(profile => <tr class="border-t border-line">
+          <th scope="row" class="p-3 font-medium">{profile.token.toUpperCase()}</th>
+          <td class="p-3"><span class="block">{profile.label}</span><code class="text-xs text-muted">{profile.binanceNetwork}</code></td>
+          <td class="max-w-sm break-all p-3 font-mono text-xs">{profile.receiveAddress}</td>
+          <td class="p-3">{profile.minimumDeposit ? `${profile.minimumDeposit} ${profile.token.toUpperCase()}` : '以币安充币页为准'}</td>
+        </tr>)}</tbody>
+      </table>
+    </div>
+    {preview.unavailable.length > 0 && <div class="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-4 text-sm leading-7 text-amber-900">
+      <p class="font-medium">本次暂不启用的网络</p>
+      <ul class="mt-1 list-inside list-disc">{preview.unavailable.map(item => <li>{item.token.toUpperCase()} · {item.network}：{item.reason}</li>)}</ul>
+    </div>}
+    <form method="POST" class="mt-5">
+      <input type="hidden" name="action" value="apply" />
+      <button disabled={preview.profiles.length === 0} class="rounded-lg bg-brand px-5 py-3 text-sm font-medium text-on-brand hover:bg-brand-hover disabled:cursor-not-allowed disabled:opacity-50">应用已核验的收款网络</button>
+      <p class="mt-2 text-xs leading-6 text-muted">应用时会重新核验地址和充币状态。新订单使用更新后的配置，已有订单保留原网络和地址记录。</p>
+    </form>
+  </section>}
+
+  <section class="mb-6 rounded-xl border border-line p-5">
+    <h2 class="text-base font-semibold">已配置的币安网络</h2>
+    {savedProfiles.length > 0 ? <div class="mt-4 overflow-x-auto">
+      <table class="w-full min-w-[540px] text-left text-sm">
+        <caption class="sr-only">已保存的币安收款网络</caption>
+        <thead class="bg-surface"><tr><th scope="col" class="p-3">币种 / 网络</th><th scope="col" class="p-3">收款地址</th><th scope="col" class="p-3">状态</th></tr></thead>
+        <tbody>{savedProfiles.map(profile => <tr class="border-t border-line"><th scope="row" class="p-3 font-medium">{profile.token.toUpperCase()} / {profile.label}</th><td class="max-w-sm break-all p-3 font-mono text-xs">{profile.receiveAddress}</td><td class="p-3">{profile.enabled ? '已启用' : '已停用'}</td></tr>)}</tbody>
+      </table>
+    </div> : <p class="mt-3 text-sm leading-7 text-muted">尚未应用币安收款网络。先验证连接并核对预览中的地址。</p>}
+  </section>
+
+  <section class="rounded-xl border border-line bg-surface p-5 text-sm leading-7 text-muted">
+    <h2 class="mb-2 font-semibold text-ink">订单如何确认</h2>
+    <p>链上确认不等于币安账户入账；本页配置的收款以币安入账记录为准。币安显示入账成功、且没有待补充的入账资料后，系统才会完成匹配的订单并触发发货和成功邮件。</p>
+    <p class="mt-2">已入账但尚不可提现、等待补充资料、同金额订单无法明确区分等情况，会继续等待或进入待核对，不会重复发货。手动点击核对只会重新读取记录，不会发起交易、提现或划转。</p>
+  </section>
+</AdminLayout>

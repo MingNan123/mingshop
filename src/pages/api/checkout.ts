@@ -1,6 +1,7 @@
 import type { APIRoute } from 'astro';
 import { env } from 'cloudflare:workers';
 import { getProductByPublicId, getProductBySlug, type Product } from '../../features/products/db';
+import { purchaseUrl } from '../../features/products/purchaseLink';
 import {
   listVariants,
   getExtrasByPublicIds,
@@ -169,6 +170,7 @@ export const POST: APIRoute = async ({ request, cookies, url, redirect }) => {
     if (!product || !product.active) {
       return new Response('Product unavailable', { status: 404 });
     }
+    if (product.purchase_url) return redirect(purchaseUrl(product.purchase_url) ?? `/products/${product.slug}`, 303);
     // Express "Buy now" — resolve variant + extras right here so it checks out
     // WITHOUT the cart (works even when the cart is switched off).
     const variants = await listVariants(env.DB, product.id);
@@ -590,6 +592,7 @@ async function handleJsonCheckout(request: Request, url: URL): Promise<Response>
     if (!Number.isInteger(qty) || qty < 1) return cjson({ error: `Invalid quantity for "${selector}".` }, 400);
     if (!product || !product.active) return cjson({ error: `Product not found: ${selector}` }, 404);
     const slug = product.slug;
+    if (product.purchase_url) return cjson({ error: '请在商品的套餐页面选购。', purchase_url: purchaseUrl(product.purchase_url) }, 409);
 
     // Variant: required when the product has any. Validate it belongs + is active.
     const variants = await listVariants(env.DB, product.id);

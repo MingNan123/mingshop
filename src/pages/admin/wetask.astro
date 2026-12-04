@@ -1,0 +1,67 @@
+---
+import AdminLayout from '../../layouts/AdminLayout.astro';
+import { WETASK_OFFERS } from '../../features/software/wetask';
+import { wetaskOfferRows, wetaskRequest } from '../../features/software/wetask-service';
+
+export const prerender = false;
+const rows = await wetaskOfferRows();
+let deliveries: { pending: number; review: number; refunds: number } | null = null;
+try {
+  const status = await wetaskRequest('readiness');
+  const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
+  deliveries = { pending: count(status.delivery_pending), review: count(status.delivery_review), refunds: count(status.refund_review) };
+} catch { /* Offer setup remains available while the separate service is being connected. */ }
+const statusText: Record<string, string> = {new: '尚未创建', creating: '正在创建', draft: '已准备，待验证', ready: '已上架', uncertain: '结果待核对'};
+Astro.response.headers.set('Cache-Control', 'no-store');
+---
+
+<AdminLayout title="微任务 · 卡密与订阅" active="wetask">
+  <nav aria-label="软件管理" class="mb-6 flex flex-wrap gap-3 text-sm">
+    <a href="/admin/douyin" class="rounded-lg border border-line px-4 py-2 hover:bg-surface">抖音任务台</a>
+    <a href="/admin/wetask" aria-current="page" class="rounded-lg bg-brand px-4 py-2 text-on-brand">微任务</a>
+  </nav>
+  <h1 class="text-2xl font-semibold">微任务 · 卡密与订阅</h1>
+  <p class="mb-6 mt-3 max-w-4xl text-sm leading-7 text-muted">微任务使用独立套餐和原微任务授权后台，收银方式与商城现有软件一致。请先准备商品、同步套餐并接入支付通知，完成发卡核对后再上架。</p>
+
+  {Astro.url.searchParams.get('message') && <p role="status" class="mb-5 rounded-lg border border-line p-4 text-sm leading-7">{Astro.url.searchParams.get('message')}</p>}
+
+  <div class="mb-7 flex flex-wrap gap-3 text-sm">
+    <a class="rounded-lg bg-brand px-5 py-3 font-medium text-on-brand" href="https://license.mingshop123.com/admin/login" target="_blank" rel="noopener noreferrer">进入微任务卡密后台 ↗</a>
+    <a class="rounded-lg border border-line px-5 py-3 hover:bg-surface" href="/software/wetask">预览商品与套餐页 ↗</a>
+    <a class="rounded-lg border border-line px-5 py-3 hover:bg-surface" href="/products/wetask">查看商城商品详情 ↗</a>
+  </div>
+
+  {deliveries && <div class="mb-7 rounded-xl border border-line bg-surface p-5 text-sm leading-7" role="status">
+    <p>待投递：{deliveries.pending} · 投递待核实：{deliveries.review} · 退款待核实：{deliveries.refunds}</p>
+    {(deliveries.review > 0 || deliveries.refunds > 0) && <p class="mt-2 text-amber-800">有付款记录需要人工核对。请先在微任务卡密后台按商城订单核对卡密与状态，再处理售后，避免重复发卡或重发邮件。</p>}
+  </div>}
+
+  <div class="overflow-x-auto rounded-xl border border-line">
+    <table class="w-full min-w-[760px] text-left text-sm">
+      <caption class="sr-only">微任务套餐价格、付款周期与上架状态</caption>
+      <thead class="bg-surface"><tr><th scope="col" class="p-4">套餐</th><th scope="col" class="p-4">价格</th><th scope="col" class="p-4">付款周期</th><th scope="col" class="p-4">商品状态</th><th scope="col" class="p-4">操作</th></tr></thead>
+      <tbody>{WETASK_OFFERS.map(offer => {
+        const row = rows.find(value => value.sku === offer.sku);
+        const prepared = row?.state === 'draft';
+        const waitingForCreate = row?.state === 'creating' && !row.product_id;
+        const disabled = row?.state === 'ready' || waitingForCreate || (row?.state === 'uncertain' && !row.product_id);
+        return <tr class="border-t border-line">
+          <th scope="row" class="p-4 font-medium">{offer.name}<small class="mt-1 block break-all font-normal text-muted">{row?.product_id ?? '尚未创建'}</small></th>
+          <td class="p-4 whitespace-nowrap">US${offer.cents / 100}</td>
+          <td class="p-4">{offer.label}</td>
+          <td class="p-4 whitespace-nowrap">{statusText[row?.state ?? ''] ?? '待初始化'}</td>
+          <td class="p-4"><form method="post" action="/api/admin/wetask"><input type="hidden" name="sku" value={offer.sku} /><input type="hidden" name="action" value={prepared ? 'publish' : 'prepare'} /><button class="rounded-lg border border-line px-3 py-2 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50" disabled={disabled}>{prepared ? '核对后上架' : row?.state === 'ready' ? '已上架' : waitingForCreate ? '处理中' : row?.product_id ? '核对并暂停销售' : '准备商品'}</button></form></td>
+        </tr>;
+      })}</tbody>
+    </table>
+  </div>
+
+  <div class="mt-6 flex flex-wrap gap-3 text-sm">
+    <form method="post" action="/api/admin/wetask"><input type="hidden" name="action" value="connect" /><button class="rounded-lg border border-line px-4 py-3 hover:bg-surface">同步微任务套餐映射</button></form>
+    <form method="post" action="/api/admin/wetask"><input type="hidden" name="action" value="webhook" /><button class="rounded-lg border border-line px-4 py-3 hover:bg-surface">接入微任务支付通知</button></form>
+  </div>
+  <div class="mt-6 rounded-xl border border-line bg-surface p-5 text-sm leading-7 text-muted">
+    <p>月、季、年为自动续订，体验与永久为一次性付款。所有金额均为美元。</p>
+    <p class="mt-2">商品处于“结果待核对”时，请先核对支付服务中的商品编号，再继续处理。已保存商品编号时，“核对并暂停销售”只处理该编号，不会重新创建商品。支付成功以服务端验签后的通知为准。</p>
+  </div>
+</AdminLayout>

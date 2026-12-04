@@ -1,9 +1,11 @@
 ---
 import { renderSVG } from 'uqr';
+import { env } from 'cloudflare:workers';
 import { getConfig, formatPrice } from '../../../config';
 import type { StoreSettings } from '../../settings/db';
 import type { PendingPayment } from '../lightning/pending';
 import { parseStablecoinSnapshot, type StablecoinNetworkProfile } from '../stablecoin-networks';
+import { getBinancePaymentState } from '../binance-reconciliation';
 
 interface Props {
   pending: PendingPayment;
@@ -20,6 +22,24 @@ try { items = pending.items ? (JSON.parse(pending.items) as Snap[]) : []; } catc
 const isStablecoin = pending.backend === 'usdc' || pending.backend === 'usdt';
 const token = pending.backend === 'usdt' ? 'USDT' : 'USDC';
 const networkSnapshot = isStablecoin ? parseStablecoinSnapshot(pending.stablecoin_network_snapshot) : null;
+const usesBinance = networkSnapshot?.verification === 'binance';
+const networkDescription = (profile: StablecoinNetworkProfile) => profile.verification === 'binance'
+  ? `${profile.label} / ${profile.binanceNetwork}`
+  : profile.kind === 'tron' ? 'TRON / TRC-20' : 'EVM / ERC-20';
+const binanceStatuses: Record<string, { title: string; detail: string }> = {
+  waiting_binance: { title: '等待币安入账确认', detail: '付款后无需再次转账。系统会核对币种、网络、收款地址和金额，币安确认入账后自动更新订单。' },
+  chain_confirmed: { title: '链上已确认，等待币安入账', detail: '链上转账已被识别，正在等待币安完成入账。请勿重复付款。' },
+  credited_locked: { title: '币安已入账，尚不可提现', detail: '币安尚未将本次充币标记为全部完成，订单继续等待确认。请勿重复付款。' },
+  needs_information: { title: '币安入账需要进一步确认', detail: '本次收款需要商家在币安完成确认或补充资料。请联系商家核对，请勿重复付款。' },
+  review: { title: '付款正在核对', detail: '本次付款暂未能自动确认，商家会核对到账记录与订单。请保留转账凭证，请勿重复付款。' },
+  paid: { title: '币安已确认入账', detail: '付款已确认，正在更新订单及发货状态。' },
+};
+let binanceState = 'waiting_binance';
+if (usesBinance) {
+  try { binanceState = (await getBinancePaymentState(env.DB, pending.public_id)).state; }
+  catch { /* A status read failure must not claim payment success or block the payment page. */ }
+}
+const binanceStatus = binanceStatuses[binanceState] ?? binanceStatuses.waiting_binance;
 const CONFIG: Record<string, { title: string; label: string; target: string; hint: string; copyLabel: string }> = {
   alipay: {
     title: '使用支付宝支付', label: '支付宝收款链接', target: settings.alipayPaymentUrl ?? '',
@@ -82,7 +102,7 @@ const { storeName } = getConfig();
           {networks.map((network, i) => (
             <label class="flex cursor-pointer items-start gap-3 rounded-lg border border-line p-3 has-[:checked]:border-brand">
               <input type="radio" name="network_id" value={network.id} checked={i === 0} class="mt-1" />
-              <span class="min-w-0"><span class="block text-sm font-medium">{network.label}</span><span class="block text-xs text-muted">{network.kind === 'tron' ? 'TRON / TRC-20' : 'EVM / ERC-20'} · {token}</span></span>
+              <span class="min-w-0"><span class="block text-sm font-medium">{network.label}</span><span class="block text-xs text-muted">{networkDescription(network)} · {token}</span></span>
             </label>
           ))}
         </fieldset>
@@ -99,21 +119,22 @@ const { storeName } = getConfig();
         <div class="mb-3 rounded-md border border-brand/30 bg-brand/5 px-3 py-2 text-left">
           <p class="text-xs uppercase tracking-widest text-muted">订单已锁定网络</p>
           <p class="mt-1 font-medium">{networkSnapshot.label}</p>
-          <p class="mt-1 text-xs text-muted">{networkSnapshot.kind === 'tron' ? 'TRON / TRC-20' : 'EVM / ERC-20'} · {token}</p>
+          <p class="mt-1 text-xs text-muted">{networkDescription(networkSnapshot)} · {token}</p>
         </div>
         {qrSvg && <div class="mx-auto mb-4 aspect-square w-full max-w-[16rem] rounded-lg bg-white p-2 [&>svg]:h-full [&>svg]:w-full" set:html={qrSvg} />}
         <p class="mb-1 text-xs uppercase tracking-widest text-muted">{cfg.label}</p>
         <p class="break-all rounded-md border border-line bg-white px-3 py-2 font-mono text-xs text-ink">{cfg.target}</p>
         <button type="button" data-copy data-copy-value={cfg.target} class="mt-3 rounded-md border border-line px-3 py-2 text-xs font-medium uppercase tracking-wider text-muted hover:border-brand hover:text-brand">{cfg.copyLabel}</button>
         <p class="mt-3 text-sm text-muted">{cfg.hint}</p>
-        <details class="mt-3 text-left text-xs text-muted"><summary class="cursor-pointer">核对代币合约</summary><p class="mt-2 break-all rounded bg-white p-2 font-mono">{networkSnapshot.tokenAddress}</p></details>
+        {networkSnapshot.minimumDeposit && <p class="mt-2 text-xs text-muted">该网络最低充币参考：{networkSnapshot.minimumDeposit} {token}，请同时满足币安当前充币要求。</p>}
+        {networkSnapshot.tokenAddress && <details class="mt-3 text-left text-xs text-muted"><summary class="cursor-pointer">核对代币合约</summary><p class="mt-2 break-all rounded bg-white p-2 font-mono">{networkSnapshot.tokenAddress}</p></details>}
         <p class="mt-3 text-xs text-faint">订单号：<code class="rounded bg-white px-1">{orderMemo}</code></p>
         {pending.email && <p class="mt-1 text-xs text-faint">订单邮箱：{pending.email}</p>}
       </div>
       <div class="space-y-3">
         <div class="rounded-lg border border-line bg-surface px-4 py-4 text-center">
-          <p class="text-sm font-medium">等待 {networkSnapshot.label} 链上确认</p>
-          <p class="mt-1 text-xs text-muted">付款后无需提交 Tx Hash。系统只检查本订单锁定网络上的代币合约、收款地址、精确金额和确认状态；匹配成功后自动完成订单。</p>
+          <p class="text-sm font-medium" role="status">{usesBinance ? binanceStatus.title : `等待 ${networkSnapshot.label} 到账确认`}</p>
+          <p class="mt-1 text-xs text-muted">{usesBinance ? binanceStatus.detail : "无需手动提交 Tx Hash。系统只核对本订单所选网络上的代币合约、收款地址、准确金额和确认状态，匹配成功后自动完成订单。"}</p>
         </div>
         <button type="button" data-refresh class="w-full rounded-md border border-line px-5 py-3 text-sm font-medium hover:border-brand hover:text-brand">刷新付款状态</button>
         <a href="/cart" class="block text-center text-xs uppercase tracking-widest text-faint hover:text-brand">返回购物车</a>

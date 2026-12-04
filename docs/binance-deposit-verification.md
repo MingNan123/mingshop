@@ -1,0 +1,58 @@
+# Binance deposit verification
+
+The Worker reads Binance account deposit history using a dedicated reading-only
+HMAC key. Store `BINANCE_API_KEY` and `BINANCE_API_SECRET` as Worker runtime
+Secrets. No key is accepted by a browser form, saved in D1, or logged.
+
+## Configure
+
+After normal project verification and deployment, open `/admin/binance` using
+an administrator session. Check the connection, review each address, and apply
+the verified networks. Every apply queries Binance again; addresses supplied
+by the browser are never trusted. The allowed pairs are USDC on Base, Arbitrum
+One, Polygon PoS and Ethereum, and USDT on TRON, BNB Smart Chain and Ethereum.
+Account-disabled networks and addresses requiring an additional tag are omitted.
+
+This page manages Binance destinations separately from the legacy chain-only
+wallet editor. Saving the latter retains Binance settings. New order snapshots
+freeze the exact verification provider, coin, network and address. Existing
+snapshots retain their original receiver and verification rules.
+
+## Settlement
+
+Binance snapshots use the authenticated deposit history as the final authority;
+they do not use the chain RPC watcher. An independently observed chain status
+is therefore not promised for these destinations. Binance status 6 displays
+credited but locked. Automatic fulfilment requires status 1 and
+`travelRuleStatus === 0`, an exact amount/address/coin/network match, and a
+deposit timestamp within the order's payment window. Missing or unknown
+statuses fail closed. An API outage never enables chain-only fallback.
+
+Binance checks run every minute. Existing inventory, email, software and AI
+maintenance retains its five-minute cadence. The additive migration creates
+payment-status records and one-to-one deposit claims. A globally unique
+normalized transaction hash arbitrates between legacy chain and Binance
+verification, including concurrent checks and interrupted settlement. Existing
+order/outbox idempotency handles fulfilment and notification retries.
+
+## Matching limitation
+
+Fixed shared addresses and catalog amounts cannot establish payer identity.
+Multiple eligible invoices are held for review. A personal deposit with the
+same exact amount during a single invoice's payment window can still resemble
+a customer payment. Use a dedicated merchant receiving account, manual review,
+or a separately designed unique invoice amount/address scheme when stronger
+attribution is needed. This change does not alter prices or introduce a
+payment suffix.
+
+## Validation and release status
+
+API signing/response validation, exact amounts, permission checks, unavailable
+networks, state handling, delayed credits, pagination, retroactive claims,
+SQLite uniqueness and cross-provider replay have targeted tests. Run
+`npm run verify` under the repository's supported Node 22 before deployment.
+The local integration attempt passed 72 targeted tests, Astro diagnostics and
+the production build. The full gate was blocked by EACCES connections to local
+test services; live Binance connectivity and a funded payment have not been
+verified. No production address changes or deployment were made during that
+attempt.

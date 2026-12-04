@@ -42,6 +42,10 @@ npx wrangler d1 execute DB --local --persist-to "$state_dir" \
   --command "INSERT INTO settings (key, value) VALUES ('setup_complete', '1'), ('payment_provider', 'usdt'), ('stablecoin_networks_json', '$stablecoin_profiles');" >/dev/null
 npx wrangler d1 execute DB --local --persist-to "$state_dir" \
   --command "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < 30) INSERT INTO products (name, slug, description, price_cents, stock) SELECT 'Pagination Item ' || n, 'pagination-item-' || n, 'pagination fixture', 1000 + n, 10 FROM seq;" >/dev/null
+# A locally marked-ready offer must still refuse checkout without a verified
+# licensing bridge. This fake product is never sent to Waffo.
+npx wrangler d1 execute DB --local --persist-to "$state_dir" \
+  --command "UPDATE software_offers SET state='ready',product_id='PROD_LOCAL_UNPUBLISHED_FIXTURE' WHERE sku='douyin_trial';" >/dev/null
 npx wrangler d1 execute DB --local --persist-to "$state_dir" \
   --command "INSERT INTO categories (name, slug) VALUES ('Apparel', 'apparel'); INSERT INTO product_categories (product_id, category_id) SELECT p.id, c.id FROM products p, categories c WHERE p.slug = 'sample-tee' AND c.slug = 'apparel'; UPDATE products SET public_id = 'prod_' || lower(substr(hex(randomblob(10)),1,10)) WHERE public_id IS NULL; UPDATE categories SET public_id = 'cat_' || lower(substr(hex(randomblob(10)),1,10)) WHERE public_id IS NULL;" >/dev/null
 
@@ -185,6 +189,50 @@ private_cache='private, no-store'
 for path in / /products /products/sample-tee /categories/apparel '/search?q=sample' /pages/shipping /robots.txt /sitemap.xml /llms.txt /api/products /api/products/sample-tee; do assert_cache_control "$path" "$public_cache"; done
 assert_cache_control / "$public_cache" HEAD
 for path in /cart /checkout /express /payment-setup /partials/cart-count /account /account/login /order/not-a-token /order/not-a-token/status /pay/not-an-id /admin /api/admin/products /api/internal/cache-purge /api/cart /api/checkout; do assert_cache_control "$path" "$private_cache"; done
+
+# Retired Douyin accepts no new checkout, including a locally marked-ready SKU.
+# Only an optional valid invitation crosses the redirect; historical paid returns
+# retain their guidance and original payment/webhook handlers.
+software_body="$state_dir/software.html"
+for pair in 'invite_code=DLC_fixture&sku=douyin_year&token=fixture:invite_code=DLC_fixture' 'invite_code=%3Cinvalid%3E&sku=douyin_year:'; do
+  query="${pair%%:*}"; expected_query="${pair#*:}"
+  status="$(curl --max-time 30 --silent --output /dev/null --dump-header "$state_dir/software-redirect.txt" --write-out '%{http_code}' "http://127.0.0.1:$test_port/software/douyin?$query")"
+  [[ "$status" == 303 ]] || { echo "D1 integration failed: old software redirect HTTP $status" >&2; exit 1; }
+  node - "$state_dir/software-redirect.txt" "$expected_query" <<'NODE'
+const headers = require('node:fs').readFileSync(process.argv[2], 'utf8');
+const location = headers.match(/^location:\s*(.+)$/im)?.[1]?.trim();
+const target = new URL(location ?? '', 'http://fixture.invalid');
+if (target.pathname !== '/software/douyinloop' || target.search.slice(1) !== process.argv[3]) throw new Error('old software redirect leaked purchase parameters');
+NODE
+done
+curl --max-time 30 --fail --silent --show-error "http://127.0.0.1:$test_port/software/douyin?paid=1&invite_code=DLC_fixture&token=fixture" >"$software_body"
+node - "$software_body" <<'NODE'
+const html = require('node:fs').readFileSync(process.argv[2], 'utf8');
+for (const text of ['正在核对历史付款','订阅续期','退款','原卡授权','/software/douyinloop?invite_code=DLC_fixture']) if (!html.includes(text)) throw new Error(`historical software return missing: ${text}`);
+if (html.includes('action="/api/software/checkout"') || html.includes('token=fixture')) throw new Error('historical software return reopened checkout or leaked capability');
+NODE
+for pair in 'unknown:410' 'douyin_month:410' 'douyin_trial:410'; do
+  sku="${pair%%:*}";expected="${pair##*:}"
+  status="$(curl --max-time 30 --silent --output "$state_dir/software-checkout.txt" --write-out '%{http_code}' -H 'content-type: application/x-www-form-urlencoded' -H "origin: http://127.0.0.1:$test_port" --data "sku=$sku&email=software-test%40example.com&price=0" "http://127.0.0.1:$test_port/api/software/checkout")"
+  [[ "$status" == "$expected" ]] || { echo "D1 integration failed: software $sku checkout HTTP $status, expected $expected" >&2; exit 1; }
+done
+# WeTask retains its separate page, original price schedule and guarded checkout.
+curl --max-time 30 --fail --silent --show-error "http://127.0.0.1:$test_port/software/wetask" >"$software_body"
+node - "$software_body" <<'NODE'
+const html = require('node:fs').readFileSync(process.argv[2], 'utf8');
+const text = html.replace(/<[^>]*>/g, '').replace(/\s+/g, '');
+for (const price of ['US$1','US$20','US$50','US$100','US$600']) if (!text.includes(price)) throw new Error(`WeTask price missing: ${price}`);
+if ((html.match(/<article\b/g) ?? []).length !== 5) throw new Error('WeTask offers incomplete');
+NODE
+for pair in 'unknown:400' 'wetask_month:503' 'wetask_trial:503'; do
+  sku="${pair%%:*}";expected="${pair##*:}"
+  status="$(curl --max-time 30 --silent --output "$state_dir/wetask-checkout.txt" --write-out '%{http_code}' -H 'content-type: application/x-www-form-urlencoded' -H "origin: http://127.0.0.1:$test_port" --data "sku=$sku&email=software-test%40example.com&price=0" "http://127.0.0.1:$test_port/api/software/wetask/checkout")"
+  [[ "$status" == "$expected" ]] || { echo "D1 integration failed: WeTask $sku checkout HTTP $status, expected $expected" >&2; exit 1; }
+done
+status="$(curl --max-time 30 --silent --output /dev/null --write-out '%{http_code}' -H 'content-type: application/json' --data '{}' "http://127.0.0.1:$test_port/api/integrations/douyin")"
+[[ "$status" == 401 ]] || { echo 'D1 integration failed: anonymous software bridge accepted' >&2; exit 1; }
+status="$(curl --max-time 30 --silent --output /dev/null --write-out '%{http_code}' -H 'content-type: application/json' --data '{}' "http://127.0.0.1:$test_port/api/webhook/douyin")"
+[[ "$status" == 401 ]] || { echo 'D1 integration failed: unsigned software payment accepted' >&2; exit 1; }
 assert_cache_control /product/sample-tee "$public_cache"
 assert_cache_control /category/apparel "$public_cache"
 assert_cache_control /images/media/cache-header-fixture.svg 'public, max-age=31536000, immutable'
@@ -301,5 +349,23 @@ for retired in demo stripe alipay wechatpay lightning opennode; do
   [[ "$retired_status" == "400" ]] || { echo "D1 integration failed: retired method $retired returned HTTP $retired_status" >&2; exit 1; }
 done
 
+
+# A catalog entry with a dedicated package link is never sold as a normal item.
+npx wrangler d1 execute DB --local --persist-to "$state_dir" \
+  --command "INSERT INTO products(name,slug,price_cents,currency,stock,active,requires_shipping,public_id,purchase_url) VALUES('Package Entry','linked-package-fixture',100,'usd',0,1,0,'prod_012345abcd','/software/example');" >/dev/null
+linked_page="$(curl --max-time 30 --fail --silent --show-error "http://127.0.0.1:$test_port/products/linked-package-fixture")"
+[[ "$linked_page" == *'href="/software/example"'* && "$linked_page" == *'选择套餐并购买'* ]] || { echo 'D1 integration failed: package purchase link missing' >&2; exit 1; }
+[[ "$linked_page" != *'name="product_id" value="prod_012345abcd"'* ]] || { echo 'D1 integration failed: linked product exposes a normal purchase form' >&2; exit 1; }
+linked_status="$(curl --max-time 30 --silent --output "$state_dir/linked-checkout.json" --write-out '%{http_code}' -H 'content-type: application/json' -H "origin: http://127.0.0.1:$test_port" --data '{"items":[{"slug":"linked-package-fixture","quantity":1}],"method":"usdt"}' "http://127.0.0.1:$test_port/api/checkout")"
+[[ "$linked_status" == '409' ]] || { echo "D1 integration failed: normal JSON checkout accepted a package-link item: $linked_status" >&2; exit 1; }
+node -e 'const b=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8"));if(b.purchase_url!=="/software/example")throw Error("package destination lost");' "$state_dir/linked-checkout.json"
+for route in 'express?product_id=prod_012345abcd' 'api/cart'; do
+  if [[ "$route" == 'api/cart' ]]; then
+    linked_headers="$(curl --max-time 30 --silent --dump-header - --output /dev/null -H 'content-type: application/x-www-form-urlencoded' -H "origin: http://127.0.0.1:$test_port" --data '_action=add&product_id=prod_012345abcd' "http://127.0.0.1:$test_port/$route")"
+  else
+    linked_headers="$(curl --max-time 30 --silent --dump-header - --output /dev/null "http://127.0.0.1:$test_port/$route")"
+  fi
+  [[ "$linked_headers" == *'303'* && "$linked_headers" == *'/software/example'* ]] || { echo "D1 integration failed: package link not preserved by $route" >&2; exit 1; }
+done
 
 echo "D1 integration passed: clean migrations + catalog/cache + USDC/USDT checkout/network locking"

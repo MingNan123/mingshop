@@ -34,6 +34,8 @@ const localeLabels = { 'zh-Hant': '繁體中文', en: 'English', ko: '한국어'
         </div>
       </section>
 
+      <section class="rounded-lg border border-line bg-white p-5"><h2 class="font-medium">独立购买入口（可选）</h2><label class="mt-4 block text-sm font-medium" for="purchase_url">套餐或购买页面链接</label><input id="purchase_url" name="purchase_url" type="text" value={product?.purchase_url ?? ''} placeholder="https://example.com/packages" class={inputClass} /><p class="mt-2 text-xs text-gray-500">填写后，详情页显示“选择套餐并购买”，客户在链接页面选购；此商品不走普通购物车。价格作为起价展示，无需填写实体库存。留空沿用普通下单。</p></section>
+
       <section id="translations" class="scroll-mt-24 rounded-lg border border-line bg-white p-5">
         <div class="mb-5"><h2 class="font-medium">商品多语言</h2><p class="mt-1 text-xs text-gray-500">保存后自动生成繁体、英文、韩文和日文译文，完成后随商城语言切换显示。翻译期间先显示中文；可手动调整译文，系统会保留你的修改。</p></div>
         <div class="space-y-5">

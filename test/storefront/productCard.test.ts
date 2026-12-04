@@ -62,6 +62,20 @@ describe('buildProductCard', () => {
     expect(card.translations?.description.en).toBe('English summary');
   });
 
+  it('uses only the opening paragraph when requested, including in translations', () => {
+    const software = product({
+      description: '\r\n**首页简介**。\r\n \r\n下载版本与安装说明。',
+      translations_json: JSON.stringify({ en: { description: 'English introduction.\\n\\nInstallation details.' } }),
+    });
+    const intro = cardFor(software, { introductionOnly: true });
+    expect(intro.description).toBe('首页简介。');
+    expect(intro.translations?.description.en).toBe('English introduction.');
+
+    const regular = cardFor(software);
+    expect(regular.description).toBe('首页简介。 下载版本与安装说明。');
+    expect(regular.translations?.description.en).toBe('English introduction. Installation details.');
+  });
+
   it('refuses a row without a public ID rather than leaking the row ID', () => {
     expect(() => cardFor(product({ public_id: null }))).toThrow(/no public_id/);
   });

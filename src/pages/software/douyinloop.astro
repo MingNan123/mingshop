@@ -1,0 +1,45 @@
+---
+import Layout from '../../layouts/Layout.astro';
+import { formatMoney } from '../../money';
+import { douyinLoopCatalog, douyinLoopOrderStatus } from '../../features/software/douyinloop-service';
+import type { DouyinLoopShopCatalog } from '../../features/software/douyinloop-service';
+import { acceptanceExchange } from '../../features/software/douyinloop-acceptance';
+export const prerender = false;
+const exchange = await acceptanceExchange(Astro.request);
+if (exchange) return exchange;
+Astro.response.headers.set('Cache-Control', 'no-store');
+Astro.response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+let catalog: DouyinLoopShopCatalog | null = null;
+let order: Record<string, string | number | null> | null = null;
+try { catalog = await douyinLoopCatalog(Astro.request); } catch {}
+const products = catalog?.products.filter(product => product.kind === 'customer_license') ?? [];
+if (Astro.url.searchParams.has('intent')) {
+  try {
+    const result = await douyinLoopOrderStatus(Astro.request);
+    if (result.kind === 'customer_license') order = result;
+  } catch {}
+}
+const invite = (Astro.url.searchParams.get('invite_code') ?? '').slice(0, 64);
+const titles: Record<string, string> = { created:'等待付款', bound:'等待付款', pending:'等待付款', awaiting_payment:'等待付款',
+  paid:'付款已确认', delivering:'交付处理中', delivered:'已交付', refunded:'已退款',
+  refund_review:'退款核对中', payment_review:'付款金额核对中', review:'人工核对中', expired:'订单已过期', cancelled:'已取消' };
+---
+<Layout title="DouyinLoop · 软件授权">
+  <section class="mx-auto max-w-6xl px-5 py-14">
+    <div class="mb-9 max-w-3xl"><p class="mb-3 text-sm text-muted">MINGSHOP · DOUYINLOOP</p><h1 class="text-4xl font-semibold">DouyinLoop 授权商城</h1><p class="mt-5 leading-8 text-muted">购买本产品卡密后，通过邮箱收卡，在 DouyinLoop 使用账号和密码登录并绑定或续费。抖音账号仍由本人扫码登录。</p></div>
+    <p class="mb-8 text-sm leading-7 text-muted">邀请码选填。留空由商城直接服务；有效邀请码的订单归属由服务端核验。</p>
+    {catalog?.acceptance && <p class="mb-8 rounded-xl border border-line p-5 text-sm leading-7">临时验收页：本轮仅开放一天体验卡，收卡邮箱已固定，订单由商城直接服务。付款前请核对支付页面显示的金额。</p>}
+    {Astro.url.searchParams.has('intent') && <div class="mb-8 rounded-xl border border-line bg-surface p-5"><h2 class="text-lg font-semibold">{order ? titles[String(order.status)] ?? '正在核对订单' : '正在核对支付结果'}</h2><p class="mt-2 text-sm leading-7 text-muted">{order ? '卡密由授权后台确认付款后发往收卡邮箱。返回商城或浏览器显示支付成功，都不能替代服务端确认。' : '订单以服务端确认结果为准，请核对原订单记录，避免重复付款。'}{order?.delivery_status === 'queued' ? ' 邮件已进入交付队列，请稍后检查收件箱和垃圾邮件。' : ''}{order?.delivery_status === 'uncertain' ? ' 邮件投递结果需人工核对，请勿重复购买或要求自动重发。' : ''}</p><a class="mt-3 inline-block underline" href={Astro.url.pathname + '?intent=' + encodeURIComponent(Astro.url.searchParams.get('intent') ?? '')}>刷新订单状态</a></div>}
+    {!catalog && <p class="mb-8 rounded-xl border border-line p-5">授权商城暂时无法连接，当前不开放支付。已有订单和授权不受此页面加载影响。</p>}
+    {catalog && products.length === 0 && <p class="mb-8 rounded-xl border border-line p-5">套餐准备中，暂未开放购买。</p>}
+    <div class="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
+      {products.map(product => {
+        const legacy = product.source_app === 'legacy_dy';
+        const acceptance = catalog?.acceptance?.product_id === product.id ? catalog.acceptance : null;
+        const sellable = catalog?.ready && product.enabled && !!product.provider_product_id;
+        return <article class="rounded-xl border border-line bg-surface p-6"><p class="text-sm text-muted">{legacy ? '旧抖音授权续费专用' : '客户软件授权'}</p><h2 class="mt-2 text-xl font-semibold">{product.name}</h2>{legacy && <p class="mt-3 text-sm leading-6 text-muted">仅延续原抖音范围及原套餐本机 AI 草稿额度，不升级全平台；不能用于续费 DYL 套件授权。</p>}<p class="my-6 text-3xl font-semibold">{formatMoney(product.amount, product.currency)}</p><p class="mb-5 text-sm text-muted">{product.billing_type === 'subscription' ? '订阅商品，每期付款后交付续费卡；周期以支付页面为准。' : '一次性购买，不会自动续订。'}</p><form method="post" action="/api/software/douyinloop/checkout"><input type="hidden" name="product_id" value={product.id}/><input type="hidden" name="merchant_order_id" value={acceptance?.merchant_order_id ?? crypto.randomUUID().replaceAll('-', '')}/><label class="block text-sm">收卡邮箱<input type="email" name="email" value={acceptance?.buyer_email ?? ''} readonly={!!acceptance} required maxlength="254" autocomplete="email" class="mt-2 w-full rounded border border-line bg-background p-2.5"/></label><label class="mt-4 block text-sm">邀请码（选填）<input name="invite_code" value={acceptance ? '' : invite} readonly={!!acceptance} maxlength="64" autocomplete="off" class="mt-2 w-full rounded border border-line bg-background p-2.5"/><small class="mt-2 block leading-6 text-muted">没有邀请码也可直接购买；填写后由服务端核验订单归属。</small></label><button disabled={!sellable} class="mt-5 w-full rounded-lg bg-brand px-4 py-3 font-medium text-on-brand disabled:opacity-50">{sellable ? '购买并前往支付' : '暂未开放购买'}</button></form></article>;
+      })}
+    </div>
+    <div class="mt-8 space-y-3 text-sm leading-7 text-muted"><p>旧订单、旧卡和商城其他商品保持原有规则。旧抖音续费专用卡仅延续原有权益，不升级全平台；DYL 套件卡与旧抖音卡不能交叉续费。</p><p>软件每轮最多 10 次提交尝试属于本地任务预算，不是商城按消息条数扣费。付款、发卡和退款状态均由服务端记录核验。</p></div>
+  </section>
+</Layout>

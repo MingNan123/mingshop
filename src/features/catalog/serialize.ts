@@ -1,4 +1,5 @@
 import type { Product } from '../products/db';
+import { purchaseUrl } from '../products/purchaseLink';
 import type { ProductVariant, ProductExtra } from '../products/variants';
 import { productImageUrl } from '../products/image';
 import { toMajorUnits } from '../../money';
@@ -37,6 +38,8 @@ export interface CatalogExtra {
  * amount transactionally, in the checkout stock-shortfall error, not here.
  */
 export interface CatalogProduct {
+  purchase_url?: string;
+  price_is_starting?: boolean;
   /** Prefixed public ID (`prod_…`) — never a row ID. */
   id: string;
   slug: string;
@@ -73,15 +76,17 @@ export function toCatalogProduct(
   const variants = options?.variants;
   const extras = options?.extras;
   const hasVariants = !!variants && variants.length > 0;
+  const destination = purchaseUrl(p.purchase_url);
 
   const out: CatalogProduct = {
     id: requirePublicId(p.public_id, p.id, 'product'),
+    ...(destination ? { purchase_url: new URL(destination, origin).href, price_is_starting: true } : {}),
     slug: p.slug,
     name: p.name,
     description: p.description,
     price: money(p.price_cents, p.currency),
     // With variants, availability comes from them (the variant is the SKU).
-    in_stock: hasVariants ? variants!.some((v) => v.stock > 0) : p.stock > 0,
+    in_stock: destination ? true : hasVariants ? variants!.some((v) => v.stock > 0) : p.stock > 0,
     variant_label: p.variant_label,
     categories: categoryNames,
     image: new URL(productImageUrl(p.image_key, options?.imageBaseUrl ?? ''), origin).href,

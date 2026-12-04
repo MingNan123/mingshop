@@ -22,6 +22,7 @@ export interface ProductContentTranslations {
 
 /** A product as a catalog/search/recommendation card. */
 export interface ProductCardModel {
+  linkedPurchase?: boolean;
   id: string;
   name: string;
   description: string | null;
@@ -83,6 +84,7 @@ export interface StorefrontVariant {
 export interface StorefrontExtra { id: string; label: string; formattedPriceDelta: string; priceDeltaCents: number; }
 
 export interface ProductPurchaseModel {
+  purchaseUrl?: string | null;
   productId: string;
   cartAction: string;
   expressAction: string;

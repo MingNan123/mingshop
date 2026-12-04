@@ -1,0 +1,107 @@
+---
+import { formatMoney } from '../../money';
+import type { DraftManifest, DraftRow } from './douyinloop-provider-drafts';
+import { customerManifest } from './douyinloop-provider-drafts';
+interface Props { state: { csrf: string; manifest: DraftManifest | null; rows: DraftRow[] }; }
+const { state } = Astro.props;
+const { csrf, manifest, rows } = state;
+const labels: Record<string, string> = { imported: '尚未创建', creating: '创建结果待核', created: '已创建，待确认停用',
+  inactive_verified: '已停用并核验', active_verified: '已启用并核验', uncertain: '结果待核', conflict: '存在冲突' };
+const customers = manifest ? customerManifest(manifest).offers : [];
+const customerRows = rows.filter(row => customers.some(offer => offer.id === row.offer_id));
+const retiredRecords = manifest?.offers.filter(offer => offer.kind === 'agent_quota').map(offer => ({ offer,
+  row: rows.find(row => row.offer_id === offer.id) })).filter(({ row }) => !row || row.state !== 'imported' || row.provider_id || row.create_nonce) ?? [];
+const completed = customerRows.filter(row => row.state === 'inactive_verified').length;
+const retiredBlocked = retiredRecords.some(({ row }) => row?.state !== 'inactive_verified');
+const blocked = retiredBlocked || customers.some(offer => !rows.some(row => row.offer_id === offer.id)) ||
+  customerRows.some(row => ['creating', 'created', 'uncertain', 'conflict'].includes(row.state));
+const pending = customerRows.filter(row => row.state === 'imported').length;
+---
+<section class="mt-7 min-w-0 max-w-full rounded-xl border border-line p-5" data-provider-draft-panel>
+  <h2 class="text-lg font-semibold">准备客户授权卡支付商品</h2>
+  <p class="mt-3 text-sm leading-7 text-muted">导入授权后台导出的停用草稿，核对名称、用途与美元价格后再准备。每项只创建一次并确认停用；结果不明确时请先核对。此步骤不创建付款、卡密、额度或邮件。</p>
+  <form method="post" enctype="multipart/form-data" action="/api/admin/douyinloop" class="mt-5 space-y-4">
+    <input type="hidden" name="action" value="draft-import"/><input type="hidden" name="csrf" value={csrf}/>
+    <label class="block text-sm">导入后台草稿 JSON 文件<input type="file" name="drafts_file" accept=".json,application/json" class="mt-2 block w-full min-w-0 max-w-full rounded border border-line p-2"/></label>
+    <label class="block text-sm">或粘贴草稿 JSON<textarea name="drafts_json" rows="5" maxlength="64000" class="mt-2 w-full min-w-0 max-w-full rounded border border-line bg-background p-3 font-mono text-xs" placeholder="价格从后台草稿读取，不在此预填。"></textarea></label>
+    <button class="rounded border border-line px-4 py-2">校验并导入停用草稿</button>
+  </form>
+  <div class="mt-5 flex flex-wrap gap-3">
+    <form method="post" action="/api/admin/douyinloop"><input type="hidden" name="csrf" value={csrf}/><input type="hidden" name="action" value="draft-check"/><button class="rounded border border-line px-4 py-2">只读检查支付接入</button></form>
+    <a href="/admin/douyinloop" class="rounded border border-line px-4 py-2">刷新状态</a>
+  </div>
+  {manifest && <>
+    <p class="mt-5 break-all text-sm">批次 {manifest.namespace} · 停用核验完成 {completed} / 6</p>
+    <p class="mt-2 break-all text-xs text-muted">后台草稿指纹 {manifest.source_sha256}</p>
+    <div class="mt-4 flex flex-wrap gap-3">
+      <button type="button" data-prepare-drafts disabled={!pending || blocked} class="rounded border border-line px-4 py-2 disabled:opacity-50">依次准备剩余客户商品（最多 6 项）</button>
+      <button type="button" data-stop-drafts disabled class="rounded border border-line px-4 py-2 disabled:opacity-50">完成当前项后停止</button>
+      <form method="post" action="/api/admin/douyinloop"><input type="hidden" name="csrf" value={csrf}/><input type="hidden" name="action" value="draft-export"/><button disabled={completed !== 6 || retiredBlocked} class="rounded border border-line px-4 py-2 disabled:opacity-50">导出已停用 ID 映射</button></form>
+    </div>
+    <p data-draft-progress class="mt-3 text-sm" role="status">{blocked ? '有结果待核或冲突，或退出商品待确认停用，客户批量准备已暂停。' : '不会在页面加载时自动创建商品。'}</p>
+    <div class="mt-5 max-w-full overflow-x-auto rounded border border-line"><table class="w-full text-left text-sm"><thead><tr><th class="p-3">草稿商品</th><th class="p-3">价格 / 用途</th><th class="p-3">支付商品状态</th><th class="p-3">操作</th></tr></thead><tbody>
+      {customers.map(offer => { const row = rows.find(item => item.offer_id === offer.id);return <tr class="border-t border-line" data-offer-id={offer.id} data-draft-state={row?.state ?? 'missing'}>
+        <td class="p-3"><span>{offer.name}</span><small class="mt-1 block break-all text-muted">{offer.plan_id}</small></td>
+        <td class="p-3">{formatMoney(offer.amount, offer.currency)}<small class="mt-1 block text-muted">{offer.kind === 'agent_quota' ? '代理单张发卡额度' : '客户授权卡'} · 一次性</small></td>
+        <td class="p-3">{labels[row?.state ?? ''] ?? '记录异常'}<small class="mt-1 block break-all text-muted">{row?.provider_id ?? '尚未取得支付商品 ID'}</small></td>
+        <td class="min-w-48 space-y-3 p-3">
+          {row?.provider_id && <form method="post" action="/api/admin/douyinloop"><input type="hidden" name="csrf" value={csrf}/><input type="hidden" name="action" value="draft-diagnose"/><input type="hidden" name="offer_id" value={offer.id}/><button class="rounded border border-line px-3 py-2">只读诊断已有商品</button></form>}
+          {row?.state === 'imported' && <form method="post" action="/api/admin/douyinloop"><input type="hidden" name="csrf" value={csrf}/><input type="hidden" name="action" value="draft-prepare"/><input type="hidden" name="offer_id" value={offer.id}/><button class="rounded border border-line px-3 py-2">准备本项并停用</button></form>}
+          {row && ['creating', 'created', 'uncertain'].includes(row.state) && <form method="post" action="/api/admin/douyinloop"><input type="hidden" name="csrf" value={csrf}/><input type="hidden" name="action" value="draft-reconcile"/><input type="hidden" name="offer_id" value={offer.id}/><button class="rounded border border-line px-3 py-2">只读核对本项</button></form>}
+          {row?.provider_id && row.state !== 'creating' && <details><summary class="cursor-pointer">本项支付状态维护</summary><p class="my-2 text-xs leading-6 text-muted">仅维护本批次创建且核验一致的支付商品。授权后台售卖开关由管理员另行维护。</p><form method="post" action="/api/admin/douyinloop" class="space-y-2"><input type="hidden" name="csrf" value={csrf}/><input type="hidden" name="action" value="draft-inactive"/><input type="hidden" name="offer_id" value={offer.id}/><input type="hidden" name="confirm" value="deactivate-owned-product"/><button class="rounded border border-line px-3 py-2">确保本项停用</button></form>{row.state === 'inactive_verified' && <form method="post" action="/api/admin/douyinloop" class="mt-3 space-y-2"><input type="hidden" name="csrf" value={csrf}/><input type="hidden" name="action" value="draft-active"/><input type="hidden" name="offer_id" value={offer.id}/><label class="block text-xs"><input type="checkbox" name="confirm" value="activate-owned-product" required/> 我确认启用此支付商品</label><button class="rounded border border-line px-3 py-2">启用本项支付商品</button></form>}</details>}
+        </td></tr>; })}
+    </tbody></table></div>
+    {retiredRecords.length > 0 && <details data-retired-agent-panel class="mt-5 rounded border border-line p-4">
+      <summary class="cursor-pointer">退出商品的停用归档记录</summary>
+      <p class="mt-3 text-sm leading-7 text-muted">这些项目已从商品清单移除，不会新建或启用。已有支付记录仅保留核对与停用能力，审计标记不会删除或重置。</p>
+      {retiredRecords.map(({ offer, row }) => <div class="mt-4 border-t border-line pt-3">
+        <p class="text-sm">归档状态：{labels[row?.state ?? ''] ?? '记录缺失，准备已暂停'}</p>
+        {row && (row.provider_id || row.create_nonce) && <div class="mt-3 flex flex-wrap gap-3">
+          {['draft-diagnose', 'draft-reconcile', 'draft-inactive'].filter(action => action === 'draft-reconcile' ?
+            !!row.create_nonce && ['creating', 'created', 'uncertain'].includes(row.state) : !!row.provider_id).map(action =>
+            <form method="post" action="/api/admin/douyinloop">
+              <input type="hidden" name="csrf" value={csrf}/><input type="hidden" name="action" value={action}/>
+              <input type="hidden" name="offer_id" value={offer.id}/>
+              {action === 'draft-inactive' && <input type="hidden" name="confirm" value="deactivate-owned-product"/>}
+              <button class="rounded border border-line px-3 py-2">{action === 'draft-diagnose' ? '只读诊断已有记录' :
+                action === 'draft-reconcile' ? '只读核对停用状态' : '确保已退出商品停用'}</button>
+            </form>)}
+        </div>}
+      </div>)}
+    </details>}
+    <p class="mt-4 text-sm leading-7 text-muted">导出后由维护流程核对当前后台草稿并写入 ID，仍保持停售。先独立核验一天卡、专用支付通知及交付链路，再决定是否开放其他套餐。</p>
+  </>}
+</section>
+<script>
+  const panel = document.querySelector<HTMLElement>('[data-provider-draft-panel]');
+  const start = panel?.querySelector<HTMLButtonElement>('[data-prepare-drafts]');
+  const stop = panel?.querySelector<HTMLButtonElement>('[data-stop-drafts]');
+  const progress = panel?.querySelector<HTMLElement>('[data-draft-progress]');
+  let stopping = false;
+  stop?.addEventListener('click', () => { stopping = true;stop.disabled = true; });
+  start?.addEventListener('click', async () => {
+    if (!panel || !stop || !progress || !confirm('仅依次创建并停用本批次支付商品，不开放购买。现在开始？')) return;
+    const csrf = panel.querySelector<HTMLInputElement>('input[name="csrf"]')?.value;
+    const ids = [...panel.querySelectorAll<HTMLElement>('[data-draft-state="imported"]')].map(row => row.dataset.offerId!);
+    if (!csrf || ids.length > 6) return;
+    stopping = false;start.disabled = true;stop.disabled = false;
+    let completed = 0;
+    try {
+      for (const offer_id of ids) {
+        if (stopping) break;
+        progress.textContent = `正在核验第 ${completed + 1} / ${ids.length} 项，请等待本项确认停用。`;
+        const response = await fetch('/api/admin/douyinloop', { method: 'POST', credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+          body: new URLSearchParams({ action: 'draft-prepare', offer_id, csrf }) });
+        const value: unknown = await response.json();
+        const result = value && typeof value === 'object' && !Array.isArray(value) ? value as { success?: unknown; error?: unknown } : {};
+        if (!response.ok || result.success !== true) throw new Error(typeof result.error === 'string' ? result.error : '准备结果待核。');
+        completed++;
+      }
+      progress.textContent = `本次已确认停用 ${completed} 项。${stopping ? '已停止启动下一项。请刷新状态。' : '正在刷新状态。'}`;
+      if (!stopping) location.reload();
+    } catch (error) {
+      progress.textContent = (error instanceof Error ? error.message : '准备结果尚未确认。') + ' 已暂停，不会重复创建；请刷新后核对。';
+    } finally { stop.disabled = true; }
+  });
+</script>

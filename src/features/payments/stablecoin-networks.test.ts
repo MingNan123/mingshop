@@ -4,6 +4,7 @@ import {
   parseStablecoinProfiles,
   parseStablecoinSnapshot,
   stablecoinSnapshot,
+  stablecoinAmountAllowed,
 } from './stablecoin-networks';
 
 const base = {
@@ -23,6 +24,17 @@ const tron = {
 } as const;
 
 describe('stablecoin network profiles', () => {
+  it('preserves Binance verification on frozen order snapshots and rejects downgrade', () => {
+    const profile = { ...base, kind: 'binance', endpoint: '', tokenAddress: '', verification: 'binance', binanceNetwork: 'BASE', minimumDeposit: '0.01' };
+    const parsed = parseStablecoinSnapshot(JSON.stringify(profile));
+    expect(parsed?.verification).toBe('binance');
+    expect(parsed?.binanceNetwork).toBe('BASE');
+    expect(parseStablecoinSnapshot(JSON.stringify({ ...profile, verification: undefined }))).toBeNull();
+    expect(parseStablecoinSnapshot(JSON.stringify({ ...profile, binanceNetwork: '' }))).toBeNull();
+    expect(stablecoinAmountAllowed(parsed!, 1)).toBe(false);
+    expect(stablecoinAmountAllowed(parsed!, 2)).toBe(true);
+    expect(stablecoinAmountAllowed(parsed!, 0)).toBe(false);
+  });
   it('keeps multiple merchant-enabled networks and filters them by token', () => {
     const profiles = parseStablecoinProfiles(JSON.stringify([base, tron]));
     expect(profiles).toHaveLength(2);

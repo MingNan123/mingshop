@@ -51,6 +51,15 @@ declare namespace Cloudflare {
 
     /** Waffo Pancake Merchant ID from Dashboard → API & Development. */
     WAFFO_MERCHANT_ID?: string;
+    /** Dedicated read-only Binance key. Runtime Secrets only. */
+    BINANCE_API_KEY?: string;
+    BINANCE_API_SECRET?: string;
+    /** Dedicated authenticated link to the software licensing backend. */
+    DOUYIN_BRIDGE_SECRET?: string;
+    /** DouyinLoop-only merchant HMAC credential; never sent to clients. */
+    DOUYINLOOP_BRIDGE_SECRET?: string;
+    WETASK_BRIDGE_SECRET?: string;
+    WETASK_LICENSE?: import('@cloudflare/workers-types').Fetcher;
     /** Waffo RSA private key. Store this as a Worker secret, never in git. */
     WAFFO_PRIVATE_KEY?: string;
     /** Existing Waffo one-time product used by Mingshop's dynamic-price checkout. */

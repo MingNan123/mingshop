@@ -3,6 +3,7 @@ import { ensurePendingStablecoinSchema, pendingToPaidOrder, type PendingPayment 
 import { recordPaidWebhookOrder } from '../orders/recordWebhook';
 import { getStoreSettings } from '../settings/db';
 import { getSecret } from '../secrets/store';
+import { ensureBinanceSchema } from './binance-reconciliation';
 import {
   enabledStablecoinProfiles,
   loadStablecoinProfiles,
@@ -94,6 +95,9 @@ async function pendingNetworkGroups(db: D1Database): Promise<PendingNetworkGroup
   for (const pending of results ?? []) {
     const profile = parseStablecoinSnapshot(pending.stablecoin_network_snapshot);
     if (!profile || profile.token !== pending.backend) continue;
+    // Exchange destinations settle only from authenticated account deposit
+    // records, never from chain observations or the presence of API keys alone.
+    if (profile.verification === 'binance' || profile.kind === 'binance') continue;
     const key = pending.stablecoin_network_snapshot!;
     const current = groups.get(key);
     if (current) current.pending.push(pending);
@@ -139,6 +143,14 @@ async function settleMatchingTransfer(
   }
 
   const pending = eligible[0];
+  const claimId = `chain:${txHash.toLowerCase()}`;
+  await db.prepare(
+    `INSERT OR IGNORE INTO binance_deposit_claims (deposit_id, pending_public_id, network, tx_id)
+     VALUES (?, ?, ?, ?)`,
+  ).bind(claimId, pending.public_id, group.profile.id, txHash.toLowerCase()).run();
+  const claim = await db.prepare('SELECT pending_public_id FROM binance_deposit_claims WHERE deposit_id = ?')
+    .bind(claimId).first<{ pending_public_id: string }>();
+  if (claim?.pending_public_id !== pending.public_id) return false;
   const settings = await getStoreSettings(db);
   const order = { ...pendingToPaidOrder(pending), providerPaymentId: txHash };
   await recordPaidWebhookOrder(
@@ -279,6 +291,7 @@ async function scanTronGroup(db: D1Database, group: PendingNetworkGroup, origin:
  */
 export async function sweepStablecoinPayments(db: D1Database, origin: string): Promise<void> {
   await ensurePendingStablecoinSchema(db);
+  await ensureBinanceSchema(db);
   const groups = await pendingNetworkGroups(db);
   for (const group of groups) {
     try {
@@ -293,6 +306,7 @@ export async function sweepStablecoinPayments(db: D1Database, origin: string): P
 export async function stablecoinAutoVerifyConfigured(db: D1Database, method: StablecoinToken): Promise<boolean> {
   const profiles = enabledStablecoinProfiles(await loadStablecoinProfiles(db), method);
   for (const profile of profiles) {
+    if (profile.verification === 'binance') return true;
     if (profile.kind !== 'tron') return true;
     const official = new URL(profile.endpoint).host.toLowerCase() === 'api.trongrid.io';
     if (!official || await getSecret(db, 'trongrid_api_key')) return true;

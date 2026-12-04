@@ -1,4 +1,5 @@
 import type { Product } from '../products/db';
+import { purchaseUrl } from '../products/purchaseLink';
 import { productImageSources, type ImageDelivery } from '../products/image';
 import { requirePublicId } from '../catalog/serialize';
 import { stockState } from '../products/stock';
@@ -20,23 +21,32 @@ export function buildStorefrontImage(imageKey: string | null, alt: string, optio
   return { src: sources.src, ...(sources.srcset ? { srcset: sources.srcset } : {}), ...(sources.sizes ? { sizes: sources.sizes } : {}), alt, priority };
 }
 
-export interface ProductCardOptions extends StorefrontImageOptions { currency: string; }
+export interface ProductCardOptions extends StorefrontImageOptions {
+  currency: string;
+  introductionOnly?: boolean;
+}
 
 export function buildProductCard(product: Product, options: ProductCardOptions): ProductCardModel {
   const translations = parseProductTranslations(product.translations_json);
+  const linked = Boolean(purchaseUrl(product.purchase_url));
+  function cardDescription(markdown: string): string {
+    const text = markdown.replace(/\\n\\n/g, '\n\n');
+    const preview = options.introductionOnly ? text.trim().split(/\r?\n[ \t]*\r?\n/, 1)[0] : text;
+    return markdownExcerpt(preview, 160);
+  }
   return {
     id: requirePublicId(product.public_id, product.id, 'product'),
+    ...(linked ? { linkedPurchase: true } : {}),
     name: product.name,
-    // Normalize legacy escaped paragraph breaks only for the card preview.
-    description: product.description == null ? null : markdownExcerpt(product.description.replace(/\\n\\n/g, '\n\n'), 160),
+    description: product.description == null ? null : cardDescription(product.description),
     translations: {
       name: Object.fromEntries(Object.entries(translations).flatMap(([locale, value]) => value.name ? [[locale, value.name]] : [])),
-      description: Object.fromEntries(Object.entries(translations).flatMap(([locale, value]) => value.description ? [[locale, markdownExcerpt(value.description.replace(/\\n\\n/g, '\n\n'), 160)]] : [])),
+      description: Object.fromEntries(Object.entries(translations).flatMap(([locale, value]) => value.description ? [[locale, cardDescription(value.description)]] : [])),
     },
     href: `/products/${product.slug}`,
     image: buildStorefrontImage(product.image_key, product.name, options),
-    formattedPrice: formatMoney(product.price_cents, options.currency),
-    inStock: stockState(product.stock) !== 'out',
+    formattedPrice: formatMoney(product.price_cents, options.currency) + (linked ? ' 起' : ''),
+    inStock: linked || stockState(product.stock) !== 'out',
     displayStock: product.display_stock ?? product.stock,
     displaySold: product.display_sold ?? product.sold ?? 0,
     billingInterval: product.billing_interval ?? null,

@@ -1,7 +1,7 @@
 import type { D1Database } from '@cloudflare/workers-types';
 
 export type StablecoinToken = 'usdc' | 'usdt';
-export type StablecoinNetworkKind = 'evm' | 'tron';
+export type StablecoinNetworkKind = 'evm' | 'tron' | 'binance';
 
 export interface StablecoinNetworkProfile {
   id: string;
@@ -14,6 +14,9 @@ export interface StablecoinNetworkProfile {
   tokenAddress: string;
   decimals: number;
   confirmations: number;
+  verification?: 'binance';
+  binanceNetwork?: string;
+  minimumDeposit?: string;
 }
 
 const MAX_PROFILES = 12;
@@ -31,23 +34,38 @@ function normalizeProfile(raw: unknown): StablecoinNetworkProfile | null {
   const id = clean(r.id).toLowerCase();
   const token = r.token === 'usdc' || r.token === 'usdt' ? r.token : null;
   const label = clean(r.label).slice(0, 80);
-  const kind = r.kind === 'evm' || r.kind === 'tron' ? r.kind : null;
+  const kind = r.kind === 'evm' || r.kind === 'tron' || r.kind === 'binance' ? r.kind : null;
   const receiveAddress = clean(r.receiveAddress);
   const endpoint = clean(r.endpoint).replace(/\/+$/, '');
   const tokenAddress = clean(r.tokenAddress);
   const decimals = Number(r.decimals ?? 6);
   const confirmations = Number(r.confirmations ?? 12);
   const enabled = r.enabled === true;
+  const verification = r.verification === 'binance' ? 'binance' as const : undefined;
+  const binanceNetwork = clean(r.binanceNetwork).toUpperCase();
+  const minimumDeposit = clean(r.minimumDeposit);
 
   if (!token || !kind || !ID_RE.test(id) || !label) return null;
+  // Never downgrade a malformed exchange snapshot to chain-only settlement.
+  if (r.verification != null && r.verification !== 'binance') return null;
+  if (binanceNetwork && !verification) return null;
+  if (verification && !/^[A-Z0-9_-]{1,32}$/.test(binanceNetwork)) return null;
+  if (kind === 'binance' && !verification) return null;
+  if (kind === 'binance' && (binanceNetwork === 'TRX'
+    ? token !== 'usdt' || !TRON_RE.test(receiveAddress)
+    : !EVM_RE.test(receiveAddress))) return null;
+  if (minimumDeposit && !/^\d+(?:\.\d{1,18})?$/.test(minimumDeposit)) return null;
   if (kind === 'tron' && token !== 'usdt') return null;
-  if (!/^https:\/\//i.test(endpoint)) return null;
+  if (kind !== 'binance' && !/^https:\/\//i.test(endpoint)) return null;
   if (!Number.isInteger(decimals) || decimals < 2 || decimals > 18) return null;
   if (!Number.isInteger(confirmations) || confirmations < 1 || confirmations > 200) return null;
   if (kind === 'evm' && (!EVM_RE.test(receiveAddress) || !EVM_RE.test(tokenAddress))) return null;
   if (kind === 'tron' && (!TRON_RE.test(receiveAddress) || !TRON_RE.test(tokenAddress))) return null;
 
-  return { id, token, label, kind, enabled, receiveAddress, endpoint, tokenAddress, decimals, confirmations };
+  return { id, token, label, kind, enabled, receiveAddress, endpoint, tokenAddress, decimals, confirmations,
+    ...(verification ? { verification, binanceNetwork } : {}),
+    ...(minimumDeposit ? { minimumDeposit } : {}),
+  };
 }
 
 export function parseStablecoinProfiles(raw: string | null | undefined): StablecoinNetworkProfile[] {
@@ -74,6 +92,15 @@ export function enabledStablecoinProfiles(
   token?: StablecoinToken,
 ): StablecoinNetworkProfile[] {
   return profiles.filter((p) => p.enabled && (!token || p.token === token));
+}
+
+/** Binance labels this threshold as deposit dust; equality is not accepted. */
+export function stablecoinAmountAllowed(profile: StablecoinNetworkProfile, amountCents: number): boolean {
+  if (!Number.isSafeInteger(amountCents) || amountCents <= 0) return false;
+  if (!profile.minimumDeposit) return true;
+  const [whole, fraction = ''] = profile.minimumDeposit.split('.');
+  const minimum = BigInt(whole) * 10n ** 18n + BigInt(fraction.padEnd(18, '0'));
+  return BigInt(amountCents) * 10n ** 16n > minimum;
 }
 
 async function readSetting(db: D1Database, key: string): Promise<string | null> {

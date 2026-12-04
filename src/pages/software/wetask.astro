@@ -1,0 +1,95 @@
+---
+import { env } from 'cloudflare:workers';
+import Layout from '../../layouts/Layout.astro';
+import { getConfig } from '../../config';
+import { getProductBySlug } from '../../features/products/db';
+import { productImageUrl } from '../../features/products/image';
+import { WETASK_OFFERS } from '../../features/software/wetask';
+import { wetaskOfferRows } from '../../features/software/wetask-service';
+
+export const prerender = false;
+const [catalogProduct, rows] = await Promise.all([
+  getProductBySlug(env.DB, 'wetask'),
+  wetaskOfferRows(),
+]);
+const product = catalogProduct?.active === 1 ? catalogProduct : null;
+const title = product?.name ?? '微任务';
+const paragraphs = (product?.description ?? '').split(/\r?\n\s*\r?\n/).filter(Boolean);
+const introduction = paragraphs[0] ?? '商品资料正在准备，请稍后查看。';
+const image = product?.image_key ? productImageUrl(product.image_key, getConfig().images.baseUrl) : undefined;
+const paymentReturned = Astro.url.searchParams.get('paid') === '1';
+Astro.response.headers.set('Cache-Control', 'no-store');
+---
+
+<Layout title={title} description={introduction} image={image}>
+  <section class="mx-auto max-w-6xl px-5 pb-16 pt-8 sm:pt-12">
+    <nav aria-label="当前位置" class="mb-8 flex flex-wrap items-center gap-2 text-sm text-muted">
+      <a href="/products" class="underline-offset-4 hover:underline">全部商品</a>
+      <span aria-hidden="true">/</span>
+      <span>软件授权</span>
+    </nav>
+
+    <div class="grid gap-8 rounded-2xl border border-line bg-surface p-6 sm:p-10 lg:grid-cols-[minmax(0,1fr)_16rem] lg:gap-12">
+      <div class="min-w-0">
+        <p class="mb-4 text-xs font-semibold uppercase tracking-[0.2em] text-muted">MINGSHOP · WINDOWS SOFTWARE</p>
+        <h1 class="max-w-3xl text-3xl font-semibold leading-tight sm:text-4xl">{title}</h1>
+        <p class="mt-5 max-w-3xl whitespace-pre-line leading-8 text-muted">{introduction}</p>
+        <div class="mt-7 flex flex-wrap gap-3">
+          <a href="#plans" class="rounded-lg bg-brand px-5 py-3 text-sm font-medium text-on-brand">查看授权套餐</a>
+          <a href="mailto:support@mingshop123.com" class="rounded-lg border border-line px-5 py-3 text-sm font-medium hover:bg-background">购买咨询</a>
+        </div>
+      </div>
+      <aside class="flex flex-col justify-center rounded-xl border border-line bg-background p-5" aria-label="授权交付流程">
+        {image && <img src={image} alt={title} class="mb-5 max-h-40 w-full rounded-lg object-contain" width="256" height="160" loading="eager" />}
+        <p class="mb-4 text-sm font-semibold">购买后如何使用</p>
+        <ol class="space-y-4 text-sm">
+          <li class="flex items-center gap-3"><span class="text-xs font-semibold text-muted">01</span><span>选择授权套餐</span></li>
+          <li class="flex items-center gap-3"><span class="text-xs font-semibold text-muted">02</span><span>付款后邮箱接收卡密</span></li>
+          <li class="flex items-center gap-3"><span class="text-xs font-semibold text-muted">03</span><span>在客户端激活或续费</span></li>
+        </ol>
+      </aside>
+    </div>
+
+    {paymentReturned && <div role="status" class="mt-6 rounded-xl border border-line bg-surface p-5"><h2 class="font-semibold">正在核对支付结果</h2><p class="mt-2 text-sm leading-7 text-muted">服务端确认付款后，会将卡密发送到支付时填写的邮箱。请检查收件箱和垃圾邮件；返回本页本身不代表付款已完成。</p></div>}
+
+    <section id="plans" aria-labelledby="plans-title" class="scroll-mt-6 pt-12">
+      <div class="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+        <div><h2 id="plans-title" class="text-2xl font-semibold">选择授权套餐</h2><p class="mt-2 text-sm leading-7 text-muted">以下价格均为美元。请填写可正常收信的邮箱。</p></div>
+        <span class="text-sm text-muted">由 Waffo 提供支付页面</span>
+      </div>
+      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+        {WETASK_OFFERS.map(offer => {
+          const ready = product !== null && rows.find(row => row.sku === offer.sku)?.state === 'ready';
+          const emailId = `wetask-email-${offer.sku}`;
+          const periodId = `wetask-period-${offer.sku}`;
+          const name = offer.name.replace(/^微任务\s*[·｜|]\s*/, '');
+          return <article class="flex min-w-0 flex-col rounded-xl border border-line bg-surface p-5">
+            <h3 class="min-h-12 text-lg font-semibold">{name}</h3>
+            <p class="mb-3 mt-5 text-3xl font-semibold"><span class="mr-1 text-sm font-normal text-muted">US$</span>{offer.cents / 100}</p>
+            <p id={periodId} class="min-h-12 text-sm leading-6 text-muted">{offer.label}</p>
+            <form method="post" action="/api/software/wetask/checkout" class="mt-5 flex flex-1 flex-col">
+              <input type="hidden" name="sku" value={offer.sku} />
+              <label for={emailId} class="text-sm font-medium">收卡邮箱</label>
+              <input id={emailId} class="mt-2 min-w-0 w-full rounded-lg border border-line bg-background p-2.5 text-sm" type="email" name="email" autocomplete="email" inputmode="email" maxlength="254" required disabled={!ready} aria-describedby={periodId} />
+              <button type="submit" class="mt-4 w-full rounded-lg bg-brand px-3 py-3 text-sm font-medium text-on-brand disabled:cursor-not-allowed disabled:opacity-50" disabled={!ready}>{ready ? offer.period ? '订阅并前往支付' : '购买并前往支付' : '接入验证中'}</button>
+            </form>
+          </article>;
+        })}
+      </div>
+      <div class="mt-5 space-y-2 text-sm leading-7 text-muted">
+        <p>月、季、年套餐为自动续订，可在 Waffo 客户门户管理订阅；一天体验卡和永久卡为一次性购买。</p>
+        <p>卡密有效期从激活开始计算。周期扣款成功后，邮件发放对应续费卡，需在客户端激活续费。一天体验卡每个账号与设备各限一次。</p>
+      </div>
+    </section>
+
+    <div class="mt-12">
+      <section aria-labelledby="details-title" class="rounded-xl border border-line p-6">
+        <h2 id="details-title" class="text-xl font-semibold">商品说明</h2>
+        <div class="mt-4 space-y-5 text-sm leading-8 text-muted">
+          {paragraphs.slice(1).map(paragraph => <p class="whitespace-pre-line">{paragraph}</p>)}
+          {2 > paragraphs.length && <p>请购买前联系客服确认功能、使用环境及适用版本。</p>}
+        </div>
+      </section>
+    </div>
+  </section>
+</Layout>

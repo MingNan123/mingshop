@@ -22,6 +22,10 @@
 		"nodejs_compat"
 	],
 	"workers_dev": false,
+	"services": [{ "binding": "WETASK_LICENSE", "service": "wetask-license" }],
+	"kv_namespaces": [
+		{ "binding": "SESSION", "id": "95a94f5a0ab64421ad42862ab52d76ad" }
+	],
 	"routes": [
 		{
 			"pattern": "mingshop123.com",
@@ -41,8 +45,9 @@
 	// traffic (the notification sweep rides on live settlements; expired inventory
 	// holds are released by the next shopper's reservation), so a quiet store
 	// retried nothing and kept sold-out-looking stock locked. Five minutes is well
-	// inside the reservation TTL and costs one invocation. Handler: src/worker.ts.
-	"triggers": { "crons": ["*/5 * * * *"] },
+	// inside the reservation TTL. Binance receipts are checked every minute;
+	// src/worker.ts keeps the other recurring jobs on their five-minute cadence.
+	"triggers": { "crons": ["* * * * *"] },
 	"observability": {
 		"enabled": true,
 		// Span-level attribution (D1 calls, subrequests, waitUntil work). Full

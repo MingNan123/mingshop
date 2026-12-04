@@ -126,7 +126,7 @@ export async function resolveCart(
   const lines: CartLine[] = [];
   for (const { key, qty, parsed } of requested) {
     const product = productsByPid.get(parsed.productPublicId);
-    if (!product) continue;
+    if (!product || product.purchase_url) continue;
 
     // Variant (if the key names one) must exist, be active, and belong here.
     let variant: ProductVariant | null = null;

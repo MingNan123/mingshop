@@ -6,19 +6,23 @@ import { spawnSync } from 'node:child_process';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const checkConfig = join(root, 'mcp', `.wrangler-check.${process.pid}.jsonc`);
-const npx = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-
 function run(args) {
-  const result = spawnSync(npx, args, {
+  const [tool, ...rest] = args;
+  const directory = join(root, 'node_modules', tool === 'tsc' ? 'typescript' : 'wrangler');
+  const metadata = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
+  const entry = typeof metadata.bin === 'string' ? metadata.bin : metadata.bin?.[tool];
+  if (!entry) throw new Error(`Missing installed command: ${tool}`);
+  // A shell splits the checkout directory at spaces on Windows. Invoke the
+  // locked Node entry directly and keep every path as one argument.
+  const result = spawnSync(process.execPath, [join(directory, entry), ...rest], {
     cwd: root,
     stdio: 'inherit',
-    shell: process.platform === 'win32',
   });
   if (result.error) {
     console.error(result.error);
-    process.exit(1);
+    throw result.error;
   }
-  if (result.status !== 0) process.exit(result.status ?? 1);
+  if (result.status !== 0) throw new Error(`MCP check failed (${result.status ?? 1})`);
 }
 
 try {

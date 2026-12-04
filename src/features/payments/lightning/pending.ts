@@ -1,6 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { PaidOrderInput, OrderItemInput, ShippingAddress } from '../../orders/db';
-import { stablecoinSnapshot, type StablecoinNetworkProfile, type StablecoinToken } from '../stablecoin-networks.ts';
+import { stablecoinSnapshot, stablecoinAmountAllowed, type StablecoinNetworkProfile, type StablecoinToken } from '../stablecoin-networks.ts';
 
 const ensuredStablecoinSchema = new WeakSet<D1Database>();
 
@@ -179,6 +179,9 @@ export async function selectPendingStablecoinNetwork(
 ): Promise<boolean> {
   await ensurePendingStablecoinSchema(db);
   if (!profile.enabled || profile.token !== token) return false;
+  const pendingAmount = await db.prepare('SELECT amount_total_cents FROM pending_payments WHERE public_id = ?')
+    .bind(publicId).first<{ amount_total_cents: number }>();
+  if (!pendingAmount || !stablecoinAmountAllowed(profile, pendingAmount.amount_total_cents)) return false;
   let normalizedEmail: string | null = null;
   if (email != null && email.trim() !== '') {
     normalizedEmail = email.trim().toLowerCase();
@@ -189,7 +192,7 @@ export async function selectPendingStablecoinNetwork(
         SET email = COALESCE(?, email),
             stablecoin_network_id = ?,
             stablecoin_network_snapshot = ?,
-            stablecoin_network_selected_at = datetime('now')
+            stablecoin_network_selected_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
       WHERE public_id = ? AND backend = ? AND status = 'pending'
         AND stablecoin_network_snapshot IS NULL`,
   ).bind(normalizedEmail, profile.id, stablecoinSnapshot(profile), publicId, token).run();

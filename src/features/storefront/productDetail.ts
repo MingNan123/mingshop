@@ -9,6 +9,7 @@ import { markdownExcerpt, renderMarkdown } from '../pages/markdown.ts';
 import { parseProductTranslations } from '../products/translations';
 import { productImageSources, productImageUrl, type ImageDelivery } from '../products/image';
 import { stockState } from '../products/stock';
+import { purchaseUrl } from '../products/purchaseLink';
 import { catalogPath } from '../settings/home';
 import { formatMoney, toMajorUnits, currencyDecimals } from '../../money';
 import { requirePublicId } from '../catalog/serialize';
@@ -110,11 +111,12 @@ export async function loadProductDetail(
     related = [...related, ...byCategory.filter((p) => !seen.has(p.id))].slice(0, RELATED_TARGET);
   }
 
+  const destination = purchaseUrl(product.purchase_url);
   const hasVariants = variants.length > 0;
   const state = stockState(product.stock);
   // With variants the inventory unit is the variant, so availability comes from
   // them; otherwise from the product's own stock.
-  const soldOut = hasVariants ? variants.every((v) => v.stock <= 0) : state === 'out';
+  const soldOut = destination ? false : hasVariants ? variants.every((v) => v.stock <= 0) : state === 'out';
 
   const variantPrices = variants.map((v) => v.price_cents);
   const displayPriceCents = hasVariants ? Math.min(...variantPrices) : product.price_cents;
@@ -208,14 +210,14 @@ export async function loadProductDetail(
         ? renderMarkdown(product.description, { baseUrl: options.imageBaseUrl })
         : null,
       translations: { name: translatedNames, description: translatedDescriptions, descriptionHtml: translatedDescriptionHtml },
-      formattedPrice: formatMoney(displayPriceCents, options.currency),
+      formattedPrice: formatMoney(displayPriceCents, options.currency) + (destination ? ' 起' : ''),
       priceCents: product.price_cents,
       currency: options.currency,
       priceVaries,
       soldOut,
       // Deliberately never shown for a product with variants: the product-level
       // count means nothing when the variant is the inventory unit.
-      lowStock: !hasVariants && state === 'low',
+      lowStock: !destination && !hasVariants && state === 'low',
       digitalDelivery: Boolean(product.file_key),
       categories: categories.map((category) => ({
         text: category.name,
@@ -235,15 +237,16 @@ export async function loadProductDetail(
       error: options.searchParams.get('error'),
     },
     purchase: {
+      purchaseUrl: destination,
       productId: requirePublicId(product.public_id, product.id, 'product'),
       cartAction: '/api/cart',
       expressAction: '/express',
       hasOptions: hasVariants || extras.length > 0,
       soldOut,
-      showAddToCart: cartEnabled,
+      showAddToCart: !product.purchase_url && cartEnabled,
       // Buy now is express (it skips the cart), so it survives the cart being
       // switched off — but not the absence of any rail that can take money.
-      showBuyNow: buyNowEnabled && canCheckout,
+      showBuyNow: !product.purchase_url && buyNowEnabled && canCheckout,
       variantLabel: product.variant_label,
       variants: variants.map((variant, index) => ({
         id: requirePublicId(variant.public_id, variant.id, 'variant'),

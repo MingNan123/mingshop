@@ -262,7 +262,7 @@ function stablecoinProfilesFromForm(form: FormData): StablecoinNetworkProfile[] 
   return form
     .getAll('stablecoin_row')
     .map((row) => String(row))
-    .map((row, index) => {
+      .map((row, index): StablecoinNetworkProfile | null => {
       const token: StablecoinToken =
         String(form.get(`stablecoin_token:${row}`) ?? '').trim().toLowerCase() === 'usdc' ? 'usdc' : 'usdt';
       const kind: StablecoinNetworkKind =
@@ -547,7 +547,10 @@ if (Astro.request.method === 'POST') {
     await setSetting(env.DB, 'opennode_api_url', String(form.get('opennode_api_url') ?? '').trim() || null);
     await applySecrets(['opennode_api_key']);
   } else if (action === 'save_direct_wallets') {
-    const stablecoinProfiles = stablecoinProfilesFromForm(form);
+    // Binance destinations are edited by authenticated account lookup on their
+    // own page. Saving another wallet must not silently downgrade verification.
+    const binanceProfiles = (await loadStablecoinProfiles(env.DB)).filter((p) => p.verification === 'binance');
+    const stablecoinProfiles = [...binanceProfiles, ...stablecoinProfilesFromForm(form).filter((p) => !binanceProfiles.some((b) => b.id === p.id))];
     const firstUsdc = stablecoinProfiles.find((profile) => profile.enabled && profile.token === 'usdc');
     const firstUsdt = stablecoinProfiles.find((profile) => profile.enabled && profile.token === 'usdt');
     await setSetting(env.DB, 'alipay_payment_url', String(form.get('alipay_payment_url') ?? '').trim() || null);
@@ -598,7 +601,7 @@ if (flash) Astro.cookies.delete('flash', { path: '/admin/settings' });
 const msg = validationError || flash || Astro.url.searchParams.get('msg');
 
 const settings = await getStoreSettings(env.DB);
-const savedStablecoinProfiles = await loadStablecoinProfiles(env.DB);
+const savedStablecoinProfiles = (await loadStablecoinProfiles(env.DB)).filter((p) => p.verification !== 'binance');
 const disabledSet = new Set(settings.disabledPaymentMethods);
 // Store name is a runtime overlay (this field / the setup wizard) over STORE_NAME.
 const storeName = settings.storeName ?? cfg.storeName;
@@ -1209,6 +1212,7 @@ const sections = [
 
   {/* ── Payments (keys + config grouped per method) ──────────────────────── */}
   <section id="payments" class="mt-10 scroll-mt-16">
+    <p class="mb-4"><a class="text-brand underline" href="/admin/binance">币安 USDT / USDC 收款配置与入账核验</a></p>
     <h2 class="mb-2 text-lg font-bold">Payments</h2>
     <p class="mb-4 text-sm text-gray-500">
       Each method's config and keys are grouped together below. A method goes live once its key
