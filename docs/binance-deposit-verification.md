@@ -26,7 +26,24 @@ wallet editor. Saving the latter retains Binance settings. New order snapshots
 freeze the exact verification provider, coin, network and address. Existing
 snapshots retain their original receiver and verification rules.
 
-## Settlement
+## Receipt list
+
+The Binance tab also shows a read-only receipt ledger. A manual sync and the
+five-minute reporting refresh read USDC and USDT deposit history over a window
+of 89 days, with pagination completed before any receipt data is committed.
+The last complete window and last successful sync are shown in the admin.
+Failures retain the previous complete result. Amounts remain exact coin-unit
+decimal strings; USDC and USDT are never added together or converted to fiat.
+
+This reporting ledger stores minimal account receipts, including unmatched
+deposits, separately from merchant payment checks. It does not store credentials,
+sender details or address memos, create orders, claim a deposit, or fulfil an
+order. A merchant match requires an existing deposit claim and its settled
+order's exact `binance:<deposit-id>` payment reference. Unmatched account
+deposits are displayed separately and excluded from merchant receipt totals.
+The configuration controls are collapsed below the list.
+
+## Settlement rules
 
 Binance snapshots use the authenticated deposit history as the final authority;
 they do not use the chain RPC watcher. An independently observed chain status

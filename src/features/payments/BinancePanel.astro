@@ -12,10 +12,12 @@ interface Props {
 const { configured, preview, errorText = '', notice = '', savedProfiles } = Astro.props;
 ---
 
-<section aria-labelledby="binance-panel-title">
+<details open={Boolean(preview || errorText)} class="mt-8 rounded-xl border border-line p-5">
+  <summary class="cursor-pointer text-base font-semibold">收款网络与连接配置</summary>
+  <div class="mt-5">
   <div class="mb-6 flex flex-wrap items-start justify-between gap-4">
     <div>
-      <h2 id="binance-panel-title" class="text-xl font-semibold">币安收款核验</h2>
+      <h2 id="binance-panel-title" class="text-xl font-semibold">币安收款配置</h2>
       <p class="mt-2 max-w-3xl text-sm leading-7 text-muted">核对 USDT、USDC 的充币网络和收款地址，并等待币安确认入账后完成订单。</p>
     </div>
     <a href="/admin/settings#payments" class="rounded-lg border border-line px-4 py-2 text-sm hover:bg-surface">返回支付设置</a>
@@ -76,4 +78,5 @@ const { configured, preview, errorText = '', notice = '', savedProfiles } = Astr
     <p>链上确认不等于币安账户入账；本页配置的收款以币安入账记录为准。币安显示入账成功、且没有待补充的入账资料后，系统才会完成匹配的订单并触发发货和成功邮件。</p>
     <p class="mt-2">已入账但尚不可提现、等待补充资料、同金额订单无法明确区分等情况，会继续等待或进入待核对，不会重复发货。手动点击核对只会重新读取记录，不会发起交易、提现或划转。</p>
   </section>
-</section>
+  </div>
+</details>

@@ -5,8 +5,10 @@ import WaffoPaymentSummary from '../../components/WaffoPaymentSummary.astro';
 import Pagination from '../../components/Pagination.astro';
 import {formatPrice,formatDate,getConfig} from '../../config';
 import {listMerchantPayments,countMerchantPayments} from '../../features/payments/waffoLedgerDb';
-import {paginate,queryHref} from '../../pagination';
+import {paginate,queryHref,requestedPage} from '../../pagination';
 import BinancePanel from '../../features/payments/BinancePanel.astro';
+import BinanceLedger from '../../features/payments/BinanceLedger.astro';
+import { loadBinanceLedger, syncBinanceLedger } from '../../features/payments/binance-ledger';
 import { loadStablecoinProfiles } from '../../features/payments/stablecoin-networks';
 import { prepareBinanceNetworks, applyBinanceNetworks } from '../../features/payments/binance-setup';
 import { reconcileBinancePayments } from '../../features/payments/binance-reconciliation';
@@ -27,6 +29,8 @@ let errorText = '';
 const notices: Record<string, string> = {
   applied: '币安收款网络已更新。新订单使用新的收款配置，已生成的付款请求仍按原配置核对。',
   reconciled: '本次入账核对已完成。符合入账条件的订单已交给订单流程处理；未确认的付款继续等待。',
+  synced: '币安充币记录已同步。未匹配商店订单的入账单独展示，不计入店铺已匹配收款。',
+  sync_busy: '币安收款记录正在同步，请稍后刷新查看结果。',
 };
 const notice = notices[Astro.url.searchParams.get('result') ?? ''] ?? '';
 
@@ -38,7 +42,7 @@ if (Astro.request.method === 'POST' && isBinance) {
   }
   const form = await Astro.request.formData();
   const action = String(form.get('action') ?? '');
-  if (!['check', 'apply', 'reconcile'].includes(action)) {
+  if (!['check', 'apply', 'reconcile', 'sync_binance'].includes(action)) {
     return new Response('无效操作。', { status: 400, headers: { 'Cache-Control': 'no-store' } });
   }
   if (!configured) {
@@ -46,6 +50,10 @@ if (Astro.request.method === 'POST' && isBinance) {
   } else {
     const credentials = { apiKey: env.BINANCE_API_KEY!, apiSecret: env.BINANCE_API_SECRET! };
     try {
+      if (action === 'sync_binance') {
+        const result = await syncBinanceLedger(env.DB, credentials, { force: true });
+        return Astro.redirect(`/admin/payments?tab=binance&result=${result.skipped ? 'sync_busy' : 'synced'}`, 303);
+      }
       if (action === 'reconcile') {
         await reconcileBinancePayments(env.DB, Astro.url.origin, credentials);
         return Astro.redirect('/admin/payments?tab=binance&result=reconciled', 303);
@@ -78,6 +86,16 @@ if (Astro.request.method === 'POST' && isBinance) {
 const savedProfiles = isBinance
   ? (await loadStablecoinProfiles(env.DB)).filter(profile => profile.verification === 'binance')
   : [];
+const coinParam = Astro.url.searchParams.get('coin');
+const selectedCoin = coinParam === 'USDC' || coinParam === 'USDT' ? coinParam : 'all';
+const selectedStatus = Astro.url.searchParams.get('bstatus') === 'all' ? 'all' : 'credited';
+const binanceFilters = { coin: selectedCoin === 'all' ? undefined : selectedCoin, status: selectedStatus, limit: 50 } as const;
+const initialBinanceOffset = (requestedPage(Astro.url.searchParams, 10_000) - 1) * 50;
+let binanceLedger = isBinance ? await loadBinanceLedger(env.DB, { ...binanceFilters, offset: initialBinanceOffset }) : null;
+const binancePagination = paginate(Astro.url.searchParams, binanceLedger?.count ?? 0, 50, 10_000);
+if (binanceLedger && binanceLedger.count > 0 && binancePagination.offset !== initialBinanceOffset) {
+  binanceLedger = await loadBinanceLedger(env.DB, { ...binanceFilters, offset: binancePagination.offset });
+}
 const successfulOnly=Astro.url.searchParams.get('status')!=='all';
 const ledger = !isBinance ? await (async () => {
   const matchCount=await countMerchantPayments(env.DB,successfulOnly);
@@ -96,9 +114,13 @@ const message=Astro.url.searchParams.get('message');
   <p class="mb-6 text-sm leading-7 text-gray-500">集中核对 Waffo 商户交易与币安 USDT、USDC 收款。按支付渠道查看交易记录、收款网络和入账确认。</p>
   <nav aria-label="交易对账分类" class="mb-6 flex flex-wrap gap-2 border-b border-line pb-3 text-sm">
     <a href="/admin/payments" aria-current={!isBinance ? 'page' : undefined} class:list={['rounded-lg px-4 py-2 font-medium', !isBinance ? 'bg-brand text-on-brand' : 'border border-line hover:bg-surface']}>Waffo 交易</a>
-    <a href="/admin/payments?tab=binance" aria-current={isBinance ? 'page' : undefined} class:list={['rounded-lg px-4 py-2 font-medium', isBinance ? 'bg-brand text-on-brand' : 'border border-line hover:bg-surface']}>币安收款核验</a>
+    <a href="/admin/payments?tab=binance" aria-current={isBinance ? 'page' : undefined} class:list={['rounded-lg px-4 py-2 font-medium', isBinance ? 'bg-brand text-on-brand' : 'border border-line hover:bg-surface']}>币安收款</a>
   </nav>
-  {isBinance ? <BinancePanel configured={configured} preview={preview} errorText={errorText} notice={notice} savedProfiles={savedProfiles} /> : <Fragment>
+  {isBinance ? <Fragment>
+    {notice && <p role="status" class="mb-5 rounded-xl border border-brand/30 bg-brand/5 p-4 text-sm leading-7">{notice}</p>}
+    {binanceLedger && <BinanceLedger result={binanceLedger} page={binancePagination.page} totalPages={binancePagination.totalPages} selectedCoin={selectedCoin} selectedStatus={selectedStatus} configured={configured} timeZone={timeZone} />}
+    <BinancePanel configured={configured} preview={preview} errorText={errorText} savedProfiles={savedProfiles} />
+  </Fragment> : <Fragment>
   {message && <p class="mb-5 rounded-md border border-line p-3 text-sm" role="status">{message}</p>}
   <WaffoPaymentSummary />
   <div class="mb-3 flex flex-wrap justify-between gap-3 text-sm">

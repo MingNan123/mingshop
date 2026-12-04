@@ -8,6 +8,7 @@ import {
 import { getSetting } from './features/settings/db';
 import { sweepStablecoinPayments } from './features/payments/stablecoin-watcher';
 import { reconcileBinancePayments } from './features/payments/binance-reconciliation';
+import { syncBinanceLedger } from './features/payments/binance-ledger';
 import { scheduledOrigin } from './features/http/origin';
 import { processProductTranslation } from './features/products/autoTranslate';
 import { purgeCacheTags } from './features/cache/purge';
@@ -71,6 +72,14 @@ async function runScheduledSweeps(): Promise<void> {
   } catch {
     // The dashboard retains the actionable provider error and last good data.
     console.error('Scheduled Waffo payment reconciliation failed');
+  }
+  if (env.BINANCE_API_KEY && env.BINANCE_API_SECRET) {
+    try {
+      // This reporting refresh never creates orders or changes settlement.
+      await syncBinanceLedger(db, { apiKey: env.BINANCE_API_KEY, apiSecret: env.BINANCE_API_SECRET });
+    } catch {
+      console.error('Scheduled Binance receipt list refresh deferred');
+    }
   }
   try {
     await runAgentMaintenance(db);
