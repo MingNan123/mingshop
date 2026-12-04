@@ -249,17 +249,21 @@ export function createBinanceClient(
       const response = await requestFetch(`${BASE_URL}${path}?${parameters}`, {
         method: 'GET',
         headers: { 'X-MBX-APIKEY': apiKey, accept: 'application/json' },
-        // Never forward authentication to a redirect destination.
-        redirect: 'error',
+        // Older Worker compatibility dates do not support redirect:'error'.
+        // Manual mode exposes the response without forwarding authentication.
+        redirect: 'manual',
         signal: controller.signal,
       });
       if (!response.ok) {
+        const redirected = response.status >= 300 && response.status < 400;
         let code: number | undefined;
-        try {
-          const body = await response.json() as { code?: unknown };
-          if (typeof body?.code === 'number' && Number.isSafeInteger(body.code) && Math.abs(body.code) < 100_000) code = body.code;
-        } catch { /* Discard upstream errors and response bodies. */ }
-        const retryHeader = response.headers.get('retry-after');
+        if (!redirected) {
+          try {
+            const body = await response.json() as { code?: unknown };
+            if (typeof body?.code === 'number' && Number.isSafeInteger(body.code) && Math.abs(body.code) < 100_000) code = body.code;
+          } catch { /* Discard upstream errors and response bodies. */ }
+        }
+        const retryHeader = redirected ? null : response.headers.get('retry-after');
         const retry = retryHeader && /^\d{1,7}$/.test(retryHeader) ? Number(retryHeader) : undefined;
         throw new BinanceApiError(`Binance read request failed (HTTP ${response.status}${code === undefined ? '' : `, code ${code}`}).`, {
           reason: 'upstream', operation, code, httpStatus: response.status, retryAfterSeconds: retry,

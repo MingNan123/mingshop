@@ -38,7 +38,7 @@ describe('Binance read-only signed client', () => {
     expect(url.searchParams.has('status')).toBe(false);
     expect(input).not.toContain(credentials.apiKey);
     expect(input).not.toContain(credentials.apiSecret);
-    expect(init).toMatchObject({ method: 'GET', redirect: 'error', headers: { 'X-MBX-APIKEY': credentials.apiKey } });
+    expect(init).toMatchObject({ method: 'GET', redirect: 'manual', headers: { 'X-MBX-APIKEY': credentials.apiKey } });
     expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 
@@ -196,6 +196,32 @@ describe('Binance read-only signed client', () => {
     expect(error).not.toHaveProperty('cause');
     const errorWithStringCode = await fixture({ code: 'signature=private' }, 403).client.getCoins().catch((value) => value);
     expect(errorWithStringCode.code).toBeUndefined();
+  });
+
+  it('rejects a third-party redirect without following it or inspecting its location/body', async () => {
+    const response = new Response(JSON.stringify({ code: -2015, msg: credentials.apiSecret }), {
+      status: 302,
+      headers: { location: `https://third-party.invalid/?key=${credentials.apiKey}&signature=private`, 'retry-after': '99' },
+    });
+    const readBody = vi.spyOn(response, 'json');
+    const readHeader = vi.spyOn(response.headers, 'get');
+    const fetcher = vi.fn(async () => response);
+    const client = createBinanceClient(credentials, { fetch: fetcher as typeof fetch, now: () => now });
+    const error = await client.getApiRestrictions().catch((value) => value) as BinanceApiError;
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [input, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
+    expect(new URL(input).origin).toBe('https://api.binance.com');
+    expect(init.redirect).toBe('manual');
+    expect(readBody).not.toHaveBeenCalled();
+    expect(readHeader).not.toHaveBeenCalled();
+    expect(error).toMatchObject({ reason: 'upstream', operation: 'permissions', httpStatus: 302 });
+    expect(error.code).toBeUndefined();
+    expect(error.retryAfterSeconds).toBeUndefined();
+    expect(error.message).toBe('Binance read request failed (HTTP 302).');
+    expect(JSON.stringify(error)).not.toContain('third-party.invalid');
+    expect(JSON.stringify(error)).not.toContain(credentials.apiKey);
+    expect(JSON.stringify(error)).not.toContain(credentials.apiSecret);
+    expect(JSON.stringify(error)).not.toContain('signature');
   });
 
   it('redacts network and JSON errors which might include signed URLs', async () => {
