@@ -54,6 +54,24 @@ cookies are Secure, HttpOnly and SameSite=Lax. No password, card or authorizatio
 credential is rendered into a form, returned by the public status endpoint or
 written to logs. Same-origin form checks and existing rate-limit bindings apply.
 
+## Issued cards on MingShop orders
+
+Deploy the compatible licensing service first, then apply
+`0055_douyinloop_card_orders.sql` and deploy the shop. The shop asks for an
+order card receipt on the existing signed payment-event call. For a paid
+customer card it acknowledges the webhook after saving the encrypted receipt
+against the matching local checkout. Replaying the same payment keeps the
+original card. Each paid renewal adds its own entry under the same order.
+Refund reviews and quota credits have no card to archive.
+
+In Admin → Orders → DouyinLoop orders, opening an order shows the issue time,
+product and payment reference for each card. Viewing an individual code requires
+a same-origin authenticated POST. The archive does not issue cards or send mail.
+For historical fulfilments, a signed-in administrator can import a short-lived
+encrypted receipt from the licensing service. The shop checks the original
+payment, order, currency and amount against its verified merchant ledger and
+binds the original card to its existing checkout using the same archive.
+
 ## Deployment dependencies (names only)
 
 - Existing Worker: `mingshop`; existing D1 binding/database: `DB` / `minshop-db`.

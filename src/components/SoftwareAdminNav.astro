@@ -1,10 +1,9 @@
 ---
-interface Props { active: 'douyin' | 'douyinloop' | 'wetask' }
+interface Props { active: 'douyinloop' | 'wetask' }
 const { active } = Astro.props;
 const products = [
   { id: 'douyinloop', label: 'DouyinLoop' },
   { id: 'wetask', label: '微任务' },
-  { id: 'douyin', label: '抖音任务台（旧版）' },
 ];
 ---
 <nav class="admin-software-tabs" aria-label="选择授权产品">

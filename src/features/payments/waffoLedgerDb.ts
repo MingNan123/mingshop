@@ -75,14 +75,16 @@ function ledgerFilter(successfulOnly: boolean, filters: LedgerFilters) {
 export async function listMerchantPayments(db: D1Database, limit=50, offset=0, successfulOnly=false, filters: LedgerFilters = {}) {
   const { where, params } = ledgerFilter(successfulOnly, filters);
   const [rows, count] = await Promise.all([
-    db.prepare(`SELECT p.*, o.public_id AS local_public_id, s.intent_id AS software_intent
+    db.prepare(`SELECT p.*, o.public_id AS local_public_id, s.intent_id AS software_intent,
+        c.intent_id AS archived_card_intent
       FROM waffo_payment_ledger p
       LEFT JOIN orders o ON o.id=p.local_order_id
       LEFT JOIN douyinloop_checkout_sessions s ON s.intent_id=p.external_id
         AND s.state='ready' AND s.provider_session_id IS NOT NULL
+      LEFT JOIN douyinloop_card_orders c ON c.intent_id=p.external_id AND c.payment_id=p.payment_id
       WHERE ${where}
       ORDER BY p.paid_at DESC,p.payment_id LIMIT ? OFFSET ?`)
-      .bind(...params,limit,offset).all<LedgerRow & {software_intent: string | null}>(),
+      .bind(...params,limit,offset).all<LedgerRow & {software_intent: string | null; archived_card_intent: string | null}>(),
     db.prepare(`SELECT COUNT(*) AS n FROM waffo_payment_ledger p WHERE ${where}`)
       .bind(...params).first<{n: number}>(),
   ]);

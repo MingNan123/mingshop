@@ -147,6 +147,8 @@ const message=Astro.url.searchParams.get('message');
         <td data-label="订单来源" class="break-all p-3">
           {row.local_public_id && row.local_order_id
             ? <a class="text-accent hover:underline" href={`/admin/orders/${row.local_public_id}`}>#{orderReference(row.local_public_id,row.local_order_id,orderNumbers)}</a>
+            : row.archived_card_intent
+              ? <a class="text-accent hover:underline" href={`/admin/orders/software/${encodeURIComponent(row.archived_card_intent)}`}>查看 DouyinLoop 发卡订单</a>
             : row.software_intent
               ? <Fragment><a class="text-accent hover:underline" href="/admin/douyinloop">DouyinLoop 授权</a><small class="block">{row.software_intent}</small></Fragment>
               : <span class="text-gray-500">{row.external_id ?? '来源待查'}</span>}
@@ -156,7 +158,7 @@ const message=Astro.url.searchParams.get('message');
         <td data-label="客户实付" class="p-3 tabular-nums whitespace-nowrap">{row.status==='succeeded' ? `${formatPrice(row.amount_minor,row.currency)} ${row.currency}` : '—'}</td>
         <td data-label="已退款" class="p-3 tabular-nums whitespace-nowrap">{row.status!=='succeeded' ? '—' : row.refunded_minor===null ? '待核对' : formatPrice(row.refunded_minor,row.currency)+' '+row.currency}</td>
         <td data-label="付款状态" class="p-3 whitespace-nowrap">{statusNames[row.status]??row.status}</td>
-        <td data-label="核对结果" class:list={['p-3',row.status!=='succeeded'?'text-gray-500':row.match_status==='matched'?'text-green-700':'text-amber-800']}>{row.status!=='succeeded'?'未成功付款，无需入账':row.software_intent && row.match_status==='unmatched' ? '已识别授权来源，金额与交付待核对' : matchNames[row.match_status]??row.match_status}</td>
+        <td data-label="核对结果" class:list={['p-3',row.status!=='succeeded'?'text-gray-500':row.match_status==='matched'?'text-green-700':'text-amber-800']}>{row.status!=='succeeded'?'未成功付款，无需入账':row.archived_card_intent && row.match_status==='unmatched' ? '授权发卡已归档，款项待核对' : row.software_intent && row.match_status==='unmatched' ? '已识别授权来源，金额与交付待核对' : matchNames[row.match_status]??row.match_status}</td>
       </tr>)}</tbody>
     </table>
     {rows.length===0 && <p role="status" class="py-10 text-center text-gray-500">{review ? '当前没有符合条件的待核对付款。' : payment ? '没有找到这笔商户交易。' : '当前没有交易记录。'}</p>}

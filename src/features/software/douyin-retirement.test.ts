@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { APIContext } from 'astro';
 import { currentDouyinShop } from './douyin-retirement';
 import { POST } from '../../pages/api/software/checkout';
+import { POST as retiredAdminPost } from '../../pages/api/admin/software';
 import { readFileSync } from 'node:fs';
 describe('old Douyin new-purchase retirement only', () => {
   it('closes a valid old SKU without decoding purchase fields, DB, rate limiter or provider', async () => {
@@ -26,6 +27,18 @@ describe('old Douyin new-purchase retirement only', () => {
       .toBe('https://mingshop123.com/software/douyinloop?invite_code=DLC-fixture');
     expect(currentDouyinShop(new URL('https://mingshop123.com/software/douyin?invite_code=%3Cscript%3E')))
       .toBe('https://mingshop123.com/software/douyinloop');
+  });
+  it('takes stale admin forms to DouyinLoop without executing their actions', async () => {
+    const request = new Request('https://mingshop123.com/api/admin/software?sku=old', {
+      method: 'POST', body: new URLSearchParams({ action: 'publish', sku: 'douyin_year' }),
+    });
+    const result = await retiredAdminPost({ request } as APIContext);
+    expect(result.status).toBe(303);
+    const target = new URL(result.headers.get('location')!);
+    expect(target.pathname).toBe('/admin/douyinloop');
+    expect(target.searchParams.has('action')).toBe(false);
+    expect(target.searchParams.has('sku')).toBe(false);
+    expect(request.bodyUsed).toBe(false);
   });
   it('keeps WeTask and historical notification handlers separate', () => {
     const wetask = readFileSync(new URL('../../pages/api/software/wetask/checkout.ts', import.meta.url), 'utf8');

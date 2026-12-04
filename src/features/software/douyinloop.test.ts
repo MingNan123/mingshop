@@ -273,7 +273,7 @@ describe('provider RSA proof and byte-preserving backend delivery', () => {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048,
     publicKeyEncoding: { type: 'spki', format: 'pem' }, privateKeyEncoding: { type: 'pkcs8', format: 'pem' } });
   const event = { id: 'fixture-event', eventType: 'order.completed', timestamp: new Date().toISOString(),
-    storeId: 'fixture-store', mode: 'prod', data: { orderId: 'ORD_fixture', orderMerchantExternalId: intentId,
+    storeId: 'fixture-store', mode: 'prod', data: { orderId: 'ORD_fixture', paymentId: 'PAY_fixture', orderMerchantExternalId: intentId,
       amount: '20.00', taxAmount: '0.00', currency: 'USD', agent_id: 'forged-agent-metadata', orderMetadata: { agent_id: 'forged' } } };
   function notification(raw: string, proof = true) {
     const stamp = Date.now(), signer = createSign('RSA-SHA256'); signer.update(`${stamp}.${raw}`); signer.end();
@@ -281,28 +281,64 @@ describe('provider RSA proof and byte-preserving backend delivery', () => {
       headers: { 'X-Waffo-Signature': proof ? `t=${stamp},v1=${signer.sign(privateKey, 'base64')}` : 'invalid' } });
   }
   const verify = (raw: string, proof: string) => verifyWebhook(raw, proof, { environment: 'prod', publicKey });
+  const card = {
+    intent_id: intentId, payment_id: 'PAY_fixture', provider_order_id: 'ORD_fixture', provider_session_id: 'SESSION_fixture',
+    currency: 'USD', amount_minor: 2000, product_name: 'Example', issued_at: at, license_id: 'example-license', card_code: 'fixture-only',
+  };
+  const paid = { status: 'paid', delivery_status: 'queued', intent_id: intentId, card_order: card };
   it('forwards the original signed bytes without adopting external agent claims', async () => {
     const raw = JSON.stringify(event, null, 2) + '\n';
-    const merchant = vi.fn(async () => envelope({ status: 'paid', delivery_status: 'queued', duplicate: false }));
+    const merchant = vi.fn(async () => envelope(paid));
+    const archive = vi.fn(async () => {});
     const request = notification(raw);
-    expect((await receiveDouyinLoopPayment(request, { storeId: 'fixture-store', verify, merchant })).status).toBe(200);
+    const response = await receiveDouyinLoopPayment(request, { storeId: 'fixture-store', verify, merchant, archive });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('OK');
+    expect(archive).toHaveBeenCalledWith(card);
     const call = merchant.mock.calls[0] as unknown as [string, Record<string, string>];
     expect(call[0]).toBe('payment-event');
-    expect(Object.keys(call[1]).sort()).toEqual(['raw_event_b64', 'waffo_signature']);
+    expect(Object.keys(call[1]).sort()).toEqual(['order_card_receipt', 'raw_event_b64', 'waffo_signature']);
     expect(Buffer.from(call[1].raw_event_b64, 'base64').toString('utf8')).toBe(raw);
+  });
+  it('requires the matching card and durable storage before acknowledging a paid customer event', async () => {
+    for (const receipt of [undefined, { ...card, payment_id: 'other' }, { ...card, intent_id: 'wrong' },
+      { ...card, provider_order_id: 'another' }, { ...card, amount_minor: 1999 }, { ...card, currency: 'EUR' }]) {
+      const archive = vi.fn();
+      const reply = await receiveDouyinLoopPayment(notification(JSON.stringify(event)), {
+        storeId: 'fixture-store', verify, merchant: async () => envelope({ ...paid, card_order: receipt }), archive,
+      });
+      expect(reply.status).toBe(503);
+      expect(archive).not.toHaveBeenCalled();
+      expect(await reply.text()).not.toContain(card.card_code);
+    }
+    const reply = await receiveDouyinLoopPayment(notification(JSON.stringify(event)), {
+      storeId: 'fixture-store', verify, merchant: async () => envelope(paid), archive: async () => { throw new Error('DB unavailable'); },
+    });
+    expect(reply.status).toBe(503);
+  });
+  it('keeps refund review and agent-quota acknowledgements separate from customer cards', async () => {
+    const archive = vi.fn();
+    for (const result of [{ status: 'paid', delivery_status: 'not_required' }, { status: 'refund_review', delivery_status: 'held' },
+      { status: 'payment_review', delivery_status: 'held' }]) {
+      const reply = await receiveDouyinLoopPayment(notification(JSON.stringify(event)), {
+        storeId: 'fixture-store', verify, merchant: async () => envelope(result), archive,
+      });
+      expect(reply.status).toBe(200);
+    }
+    expect(archive).not.toHaveBeenCalled();
   });
   it('rejects invalid proof, wrong store and test mode before contacting the backend', async () => {
     const merchant = vi.fn();
-    expect((await receiveDouyinLoopPayment(notification(JSON.stringify(event), false), { storeId: 'fixture-store', verify, merchant })).status).toBe(401);
+    expect((await receiveDouyinLoopPayment(notification(JSON.stringify(event), false), { storeId: 'fixture-store', verify, merchant, archive: vi.fn() })).status).toBe(401);
     for (const value of [{ ...event, storeId: 'other' }, { ...event, mode: 'test' }])
-      expect((await receiveDouyinLoopPayment(notification(JSON.stringify(value)), { storeId: 'fixture-store', verify, merchant })).status).toBe(403);
+      expect((await receiveDouyinLoopPayment(notification(JSON.stringify(value)), { storeId: 'fixture-store', verify, merchant, archive: vi.fn() })).status).toBe(403);
     expect(merchant).not.toHaveBeenCalled();
   });
   it('ignores old marketplace orders and fails closed when persistence is unconfirmed', async () => {
     const merchant = vi.fn(async () => envelope({ status: 'pending' }));
     const legacy = { ...event, data: { ...event.data, orderMerchantExternalId: 'legacy-order' } };
-    expect((await receiveDouyinLoopPayment(notification(JSON.stringify(legacy)), { storeId: 'fixture-store', verify, merchant })).status).toBe(200);
+    expect((await receiveDouyinLoopPayment(notification(JSON.stringify(legacy)), { storeId: 'fixture-store', verify, merchant, archive: vi.fn() })).status).toBe(200);
     expect(merchant).not.toHaveBeenCalled();
-    expect((await receiveDouyinLoopPayment(notification(JSON.stringify(event)), { storeId: 'fixture-store', verify, merchant })).status).toBe(503);
+    expect((await receiveDouyinLoopPayment(notification(JSON.stringify(event)), { storeId: 'fixture-store', verify, merchant, archive: vi.fn() })).status).toBe(503);
   });
 });

@@ -16,6 +16,7 @@ it('mirrors payments idempotently, scopes the store, and excludes failed/test sa
     INSERT INTO orders VALUES(2,'ord_demo','demo','demo_example',NULL,100000,'USD',0,'paid',datetime('now'));`);
   sql.exec(readFileSync(new URL('../../../migrations/0046_waffo_payment_ledger.sql',import.meta.url),'utf8'));
   sql.exec(readFileSync(new URL('../../../migrations/0050_douyinloop_checkout.sql',import.meta.url),'utf8'));
+  sql.exec(readFileSync(new URL('../../../migrations/0055_douyinloop_card_orders.sql',import.meta.url),'utf8'));
   const prepared=(query:string,args:(string|number|null)[]=[])=>({
     bind(...bound:(string|number|null)[]) {return prepared(query,bound);},
     async first(){return sql.prepare(query).get(...args)??null;},
@@ -58,5 +59,11 @@ it('mirrors payments idempotently, scopes the store, and excludes failed/test sa
     expect(review.rows.find(row=>row.payment_id==='PAY_software')).toMatchObject({software_intent:'dl_verified',match_status:'unmatched',local_order_id:null});
     expect(review.rows.find(row=>row.payment_id==='PAY_unknown')?.software_intent).toBeNull();
     expect((await listMerchantPayments(db,50,0,false,{payment:'PAY_other'})).count).toBe(0);
+    sql.exec(`INSERT INTO douyinloop_card_orders
+      (payment_id,intent_id,merchant_order_id,provider_session_id,provider_order_id,product_name,currency,amount_minor,license_id,issued_at,card_secret)
+      VALUES ('PAY_software','dl_verified','example','checkout_session','ORD_software','Example','USD',500,'license_1',1,'fixture')`);
+    const archived = await listMerchantPayments(db,50,0,true,{review:true});
+    expect(archived.rows.find(row=>row.payment_id==='PAY_software')?.archived_card_intent).toBe('dl_verified');
+    expect(archived.rows.find(row=>row.payment_id==='PAY_unknown')?.archived_card_intent).toBeNull();
   } finally {sql.close();}
 });

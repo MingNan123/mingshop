@@ -1,0 +1,90 @@
+---
+import { env } from 'cloudflare:workers';
+import AdminLayout from '../../../../layouts/AdminLayout.astro';
+import { formatDate, formatPrice, getConfig } from '../../../../config';
+import { queryHref } from '../../../../pagination';
+import { getCardOrder } from '../../../../features/software/douyinloop-card-orders';
+
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+const { intent } = Astro.params;
+const order = intent && /^dl_[0-9a-f]{32}$/.test(intent) ? await getCardOrder(env.DB, intent) : null;
+if (!order) Astro.response.status = 404;
+const timeZone = Astro.locals.settings?.timeZone ?? getConfig().timeZone;
+---
+<AdminLayout title="DouyinLoop 订单详情" active="orders">
+  <a href="/admin/orders/software" class="text-sm text-accent hover:underline">← 返回 DouyinLoop 订单</a>
+  {order ? (
+    <>
+      <h1 class="mt-4 text-3xl font-semibold">DouyinLoop 订单详情</h1>
+      <p class="my-4 break-all text-sm text-muted">商户订单号 <span class="font-mono">{order.merchant_order_id}</span></p>
+      <h2 class="mb-3 text-lg font-semibold">发卡记录（{order.entries.length} 张）</h2>
+      <ol class="grid gap-3">{order.entries.map(entry => (
+        <li class="rounded-lg border border-line p-4">
+          <h3 class="font-semibold">{entry.product_name}</h3>
+          <dl class="my-3 grid gap-1.5 text-sm">
+            <div class="flex flex-wrap gap-x-3"><dt class="text-muted">发卡时间</dt><dd>{formatDate(new Date(entry.issued_at * 1000).toISOString(), undefined, timeZone)}</dd></div>
+            <div class="flex flex-wrap gap-x-3"><dt class="text-muted">订单金额</dt><dd>{formatPrice(entry.amount_minor, entry.currency)} {entry.currency}</dd></div>
+            <div class="flex flex-wrap gap-x-3"><dt class="text-muted">Waffo 付款流水</dt>
+              <dd class="min-w-0 break-all font-mono"><a href={queryHref('/admin/payments', { payment: entry.payment_id })} class="text-accent hover:underline">{entry.payment_id}</a></dd>
+            </div>
+          </dl>
+          <form method="post" action="/api/admin/orders/software/card" data-card-reveal>
+            <input type="hidden" name="intent" value={order.intent_id} />
+            <input type="hidden" name="payment" value={entry.payment_id} />
+            <button type="submit" class="rounded-md border border-line px-4 py-2 text-sm font-medium hover:border-brand">查看卡密</button>
+            <output aria-live="polite" class="ml-2 break-all font-mono text-sm"></output>
+          </form>
+        </li>
+      ))}</ol>
+    </>
+  ) : <h1 class="mt-4 text-2xl font-semibold">未找到这笔订单的发卡记录</h1>}
+</AdminLayout>
+<script>
+  // Only the explicit POST may retrieve a code. Clear displayed codes when the
+  // document is left so restoring a tab from the back/forward cache hides them.
+  for (const form of document.querySelectorAll<HTMLFormElement>('[data-card-reveal]')) {
+    const button = form.querySelector<HTMLButtonElement>('button')!;
+    const output = form.querySelector<HTMLOutputElement>('output')!;
+    let request: AbortController | undefined;
+    let revealed = false;
+    function hide() {
+      request?.abort();
+      request = undefined;
+      output.textContent = '';
+      revealed = false;
+      button.disabled = false;
+      button.textContent = '查看卡密';
+    }
+    window.addEventListener('pagehide', hide);
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (revealed) { hide(); return; }
+      if (request) return;
+      const pending = new AbortController();
+      request = pending;
+      button.disabled = true;
+      output.textContent = '';
+      try {
+        const response = await fetch(form.action, {
+          method: 'POST', body: new URLSearchParams({
+            intent: (form.elements.namedItem('intent') as HTMLInputElement).value,
+            payment: (form.elements.namedItem('payment') as HTMLInputElement).value,
+          }),
+          cache: 'no-store', redirect: 'error', signal: pending.signal,
+        });
+        if (!response.ok || !response.headers.get('content-type')?.startsWith('text/plain')) {
+          throw new Error('unavailable');
+        }
+        const code = await response.text();
+        if (pending.signal.aborted) return;
+        output.textContent = code;
+        revealed = true;
+        button.textContent = '隐藏卡密';
+      } catch {
+        if (!pending.signal.aborted) output.textContent = '暂时无法查看卡密，请确认登录状态后重试。';
+      } finally {
+        if (request === pending) { request = undefined; button.disabled = false; }
+      }
+    });
+  }
+</script>

@@ -1,0 +1,37 @@
+---
+import { env } from 'cloudflare:workers';
+import AdminLayout from '../../../../layouts/AdminLayout.astro';
+import Pagination from '../../../../components/Pagination.astro';
+import { formatDate, getConfig } from '../../../../config';
+import { paginate, queryHref } from '../../../../pagination';
+import { countCardOrders, listCardOrders } from '../../../../features/software/douyinloop-card-orders';
+
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+const timeZone = Astro.locals.settings?.timeZone ?? getConfig().timeZone;
+const total = await countCardOrders(env.DB);
+const { page, pageSize, offset, totalPages } = paginate(Astro.url.searchParams, total, 30);
+const orders = await listCardOrders(env.DB, pageSize, offset);
+---
+<AdminLayout title="DouyinLoop 订单" active="orders">
+  <a href="/admin/orders" class="text-sm text-accent hover:underline">← 返回订单</a>
+  <h1 class="mt-4 text-3xl font-semibold">DouyinLoop 订单</h1>
+  <p class="my-4 text-sm text-muted">{total} 笔有发卡记录的订单</p>
+  {orders.length > 0 ? (
+    <table class="admin-table w-full text-left text-sm">
+      <thead class="text-xs text-muted"><tr>
+        <th class="py-3">商户订单号</th><th>商品</th><th>已发卡数</th><th>最近发卡时间</th>
+      </tr></thead>
+      <tbody>{orders.map(order => (
+        <tr class="border-t border-line">
+          <td data-label="商户订单号" class="break-all py-3 pr-4">
+            <a class="font-mono text-accent hover:underline" href={`/admin/orders/software/${encodeURIComponent(order.intent_id)}`}>{order.merchant_order_id}</a>
+          </td>
+          <td data-label="商品" class="pr-4">{order.product_name}</td>
+          <td data-label="已发卡数" class="pr-4 tabular-nums">{order.card_count}</td>
+          <td data-label="最近发卡时间">{formatDate(new Date(order.last_issued_at * 1000).toISOString(), undefined, timeZone)}</td>
+        </tr>
+      ))}</tbody>
+    </table>
+  ) : <p class="rounded-lg border border-line p-6 text-muted">暂无已归档的发卡记录。</p>}
+  <Pagination page={page} totalPages={totalPages} hrefFor={p => queryHref('/admin/orders/software', { page: p })} />
+</AdminLayout>
