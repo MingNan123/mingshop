@@ -98,7 +98,9 @@ const READ_OPERATIONS: Record<ReadPath, BinanceApiOperation> = {
   '/sapi/v1/account/apiRestrictions': 'permissions',
 };
 
-const BASE_URL = 'https://api.binance.com';
+// Binance documents this official base for /sapi requests. Keep it fixed:
+// callers cannot select a host, and blocked responses do not trigger failover.
+const BASE_URL = 'https://api-gcp.binance.com';
 const TIMEOUT_MS = 10_000;
 const MAX_HISTORY_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
 const SYMBOL_RE = /^[A-Z0-9][A-Z0-9_-]{0,39}$/;

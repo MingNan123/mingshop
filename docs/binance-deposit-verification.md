@@ -4,6 +4,12 @@ The Worker reads Binance account deposit history using a dedicated reading-only
 HMAC key. Store `BINANCE_API_KEY` and `BINANCE_API_SECRET` as Worker runtime
 Secrets. No key is accepted by a browser form, saved in D1, or logged.
 
+Requests use Binance's documented `https://api-gcp.binance.com` API base for
+wallet `/sapi` reads. The host and read paths are fixed; redirects are returned
+with `manual` handling and rejected without contacting another destination.
+This also supports the Worker's existing compatibility date, which does not
+support `redirect: 'error'`. HTTP failures never change verification rules.
+
 ## Configure
 
 After normal project verification and deployment, open `/admin/binance` using
@@ -51,8 +57,8 @@ API signing/response validation, exact amounts, permission checks, unavailable
 networks, state handling, delayed credits, pagination, retroactive claims,
 SQLite uniqueness and cross-provider replay have targeted tests. Run
 `npm run verify` under the repository's supported Node 22 before deployment.
-The local integration attempt passed 72 targeted tests, Astro diagnostics and
-the production build. The full gate was blocked by EACCES connections to local
-test services; live Binance connectivity and a funded payment have not been
-verified. No production address changes or deployment were made during that
-attempt.
+Astro diagnostics, the production build and the complete GitHub verification
+gate passed before the compatibility follow-up. The authenticated admin check
+must also succeed against the live account before applying receiving networks;
+a successful build alone does not establish API connectivity. A funded payment
+has not been performed as part of these checks.

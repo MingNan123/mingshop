@@ -29,7 +29,7 @@ describe('Binance read-only signed client', () => {
     url.searchParams.delete('signature');
     // Independently computed using Node's HMAC implementation, not this client's Web Crypto code.
     expect(signature).toBe('921e16b3608a8291bffa1d5e823b9d6a09c1a16da47e41a70554ced4d81ced69');
-    expect(url.origin).toBe('https://api.binance.com');
+    expect(url.origin).toBe('https://api-gcp.binance.com');
     expect(url.pathname).toBe('/sapi/v1/capital/deposit/hisrec');
     expect(Object.fromEntries(url.searchParams)).toEqual({
       coin: 'USDC', startTime: String(now - 1000), endTime: String(now),
@@ -210,7 +210,7 @@ describe('Binance read-only signed client', () => {
     const error = await client.getApiRestrictions().catch((value) => value) as BinanceApiError;
     expect(fetcher).toHaveBeenCalledTimes(1);
     const [input, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
-    expect(new URL(input).origin).toBe('https://api.binance.com');
+    expect(new URL(input).origin).toBe('https://api-gcp.binance.com');
     expect(init.redirect).toBe('manual');
     expect(readBody).not.toHaveBeenCalled();
     expect(readHeader).not.toHaveBeenCalled();
@@ -225,7 +225,7 @@ describe('Binance read-only signed client', () => {
   });
 
   it('redacts network and JSON errors which might include signed URLs', async () => {
-    const fetcher = vi.fn(async () => { throw new Error(`${credentials.apiSecret} https://api.binance.com/?signature=private`); });
+    const fetcher = vi.fn(async () => { throw new Error(`${credentials.apiSecret} https://api-gcp.binance.com/?signature=private`); });
     const client = createBinanceClient(credentials, { fetch: fetcher as typeof fetch, now: () => now });
     await expect(client.getCoins()).rejects.toThrow('Binance read request could not be completed.');
     await expect(client.getApiRestrictions()).rejects.toMatchObject({ reason: 'transport', operation: 'permissions' });
