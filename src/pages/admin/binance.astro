@@ -52,6 +52,15 @@ if (Astro.request.method === 'POST') {
       // in the page, URL, or application logs.
       errorText = '币安核验暂未完成。请检查密钥是否只允许读取、IP 限制是否符合部署环境，以及币安服务是否可用，然后重试。';
       if (error instanceof BinanceApiError) {
+        const operations: Record<string, string> = {
+          permissions: '权限检查', networks: '充值网络检查', address: '收款地址读取', history: '入账记录读取',
+        };
+        const reasons: Record<string, string> = {
+          credentials: '密钥格式不正确', clock: '请求时间异常', signing: '请求签名失败',
+          response: '接口响应格式不兼容', transport: '服务器连接请求未完成',
+          timeout: '连接超时', upstream: '币安返回拒绝或服务异常', parameter: '查询参数不正确',
+        };
+        errorText += ` ${operations[error.operation ?? ''] ?? '连接检查'}：${reasons[error.reason ?? ''] ?? '核验未完成'}。`;
         errorText += ` (HTTP ${error.httpStatus ?? '-'}; code ${error.code ?? '-'})`;
       }
     }

@@ -17,7 +17,7 @@ function fixture(body: unknown, status = 200, headers: Record<string, string> = 
   return { fetcher, client: createBinanceClient(credentials, { fetch: fetcher as typeof fetch, now: () => now }) };
 }
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe('Binance read-only signed client', () => {
   it('signs the exact URL query and sends the API key only in the header', async () => {
@@ -47,6 +47,19 @@ describe('Binance read-only signed client', () => {
     const [result] = await client.getDeposits('USDC', now - 1000, now);
     expect(result.amount).toBe('9007199254740993.123456789012345678');
     expect(result.id).toBe('769800519366885376');
+  });
+
+  it('trims clipboard whitespace around both credentials before authenticating and signing', async () => {
+    const fetcher = vi.fn(async () => new Response('[]'));
+    const client = createBinanceClient({ apiKey: ` \r\n${credentials.apiKey}\t`, apiSecret: `\n${credentials.apiSecret} \r\n` }, {
+      fetch: fetcher as typeof fetch, now: () => now,
+    });
+    await client.getDeposits('USDC', now - 1, now);
+    const [input, init] = fetcher.mock.calls[0] as unknown as [string, RequestInit];
+    expect(init.headers).toMatchObject({ 'X-MBX-APIKEY': credentials.apiKey });
+    expect(new URL(input).searchParams.get('signature')).toBe('56bd7f149043310b5db15a536816ee078da6f244e9c7935beca11ca2abd06ff9');
+    expect(() => createBinanceClient({ ...credentials, apiKey: ' \n\t' })).toThrow('credentials are not configured');
+    expect(() => createBinanceClient({ ...credentials, apiSecret: 'secret inside key' })).toThrow('credentials are not configured');
   });
 
   it.each([0, 1, 2, 6, 7, 8, 99])('retains integer status %s for the caller to classify', async (status) => {
@@ -106,6 +119,27 @@ describe('Binance read-only signed client', () => {
     await expect(invalid.client.getCoins()).rejects.toThrow('invalid response');
   });
 
+  it('filters unrelated Unicode/unsupported assets before validating the two merchant coins', async () => {
+    const usdc = { coin: 'USDC', depositAllEnable: true, networkList: [{ network: 'BASE', name: 'Base', depositEnable: true }] };
+    const usdt = { coin: 'USDT', networkList: [{ network: 'TRX', name: 'Tron', depositEnable: true }] };
+    const response = [
+      { coin: '\u4e2d\u6587MEME', networkList: null },
+      { coin: 'UNRELATED', networkList: [{ depositEnable: 'not-a-boolean' }] },
+      null, usdc, usdt,
+    ];
+    expect(await fixture(response).client.getCoins(['USDC', 'USDT'])).toEqual([usdc, usdt]);
+    await expect(fixture(response).client.getCoins()).rejects.toMatchObject({ reason: 'response', operation: 'networks' });
+    // Filtering cannot hide bad data for an explicitly requested coin.
+    await expect(fixture([{ ...usdc, networkList: [{ ...usdc.networkList[0], depositEnable: 'true' }] }])
+      .client.getCoins(['USDC', 'USDT'])).rejects.toMatchObject({ reason: 'response', operation: 'networks' });
+  });
+
+  it('validates the coin filter before requesting account data', async () => {
+    const { client, fetcher } = fixture([]);
+    await expect(client.getCoins(['usdc'])).rejects.toMatchObject({ reason: 'parameter', operation: 'networks' });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it('requests a specific coin and network and rejects an unrelated coin address', async () => {
     const address = { coin: 'USDC', address: deposit.address, tag: '', url: 'https://example.invalid/address' };
     const { client, fetcher } = fixture(address);
@@ -132,6 +166,9 @@ describe('Binance read-only signed client', () => {
     await expect(client.getDepositAddress('USDC', 'BASE\r\nsecret')).rejects.toThrow('Invalid Binance network parameter.');
     await expect(client.getDepositAddress('https://evil.invalid', 'BASE')).rejects.toThrow('Invalid Binance coin parameter.');
     expect(fetcher).not.toHaveBeenCalled();
+    const error = (() => { try { createBinanceClient({ ...credentials, apiSecret: '' }); } catch (value) { return value; } })();
+    expect(error).toMatchObject({ reason: 'credentials' });
+    expect(error).not.toHaveProperty('operation', expect.any(String));
   });
 
   it('copies credentials instead of switching accounts when the input object is changed', async () => {
@@ -152,7 +189,7 @@ describe('Binance read-only signed client', () => {
   it('exposes only numeric provider error codes and retry metadata, never response text', async () => {
     const { client } = fixture({ code: -2015, msg: `${credentials.apiKey} ${credentials.apiSecret} signature=private` }, 429, { 'retry-after': '12' });
     const error = await client.getDeposits('USDC', now - 1, now).catch((value) => value) as BinanceApiError;
-    expect(error).toMatchObject({ code: -2015, httpStatus: 429, retryAfterSeconds: 12 });
+    expect(error).toMatchObject({ reason: 'upstream', operation: 'history', code: -2015, httpStatus: 429, retryAfterSeconds: 12 });
     expect(error.message).toBe('Binance read request failed (HTTP 429, code -2015).');
     expect(error.stack).not.toContain(credentials.apiSecret);
     expect(error.stack).not.toContain(credentials.apiKey);
@@ -165,8 +202,39 @@ describe('Binance read-only signed client', () => {
     const fetcher = vi.fn(async () => { throw new Error(`${credentials.apiSecret} https://api.binance.com/?signature=private`); });
     const client = createBinanceClient(credentials, { fetch: fetcher as typeof fetch, now: () => now });
     await expect(client.getCoins()).rejects.toThrow('Binance read request could not be completed.');
+    await expect(client.getApiRestrictions()).rejects.toMatchObject({ reason: 'transport', operation: 'permissions' });
     const invalidJson = vi.fn(async () => new Response(`not-json-${credentials.apiSecret}`));
     await expect(createBinanceClient(credentials, { fetch: invalidJson as typeof fetch, now: () => now }).getCoins()).rejects.toThrow('invalid response');
+  });
+
+  it('labels parser failures with their allowlisted operation without exposing response contents', async () => {
+    const operations = [
+      { operation: 'permissions', call: () => fixture({ enableReading: credentials.apiSecret }).client.getApiRestrictions() },
+      { operation: 'networks', call: () => fixture({ msg: credentials.apiSecret }).client.getCoins(['USDC', 'USDT']) },
+      { operation: 'address', call: () => fixture({ coin: 'USDC', address: '', tag: '' }).client.getDepositAddress('USDC', 'BASE') },
+      { operation: 'history', call: () => fixture([{ ...deposit, status: credentials.apiSecret }]).client.getDeposits('USDC', now - 1, now) },
+    ];
+    for (const { operation, call } of operations) {
+      const error = await call().catch((value) => value) as BinanceApiError;
+      expect(error).toMatchObject({ reason: 'response', operation });
+      expect(error.httpStatus).toBeUndefined();
+      expect(error.code).toBeUndefined();
+      expect(error.message).toBe('Binance returned an invalid response.');
+      expect(JSON.stringify(error)).not.toContain(credentials.apiSecret);
+    }
+  });
+
+  it('distinguishes clock and signing failures without sending a request', async () => {
+    const fetcher = vi.fn();
+    const clockClient = createBinanceClient(credentials, { fetch: fetcher as typeof fetch, now: () => NaN });
+    await expect(clockClient.getApiRestrictions()).rejects.toMatchObject({ reason: 'clock', operation: 'permissions' });
+    vi.spyOn(crypto.subtle, 'sign').mockRejectedValue(new Error(`private ${credentials.apiSecret}`));
+    const signingClient = createBinanceClient(credentials, { fetch: fetcher as typeof fetch, now: () => now });
+    const error = await signingClient.getCoins().catch((value) => value) as BinanceApiError;
+    expect(error).toMatchObject({ reason: 'signing', operation: 'networks' });
+    expect(error.message).toBe('Binance request signing failed.');
+    expect(JSON.stringify(error)).not.toContain(credentials.apiSecret);
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it('aborts a slow request after ten seconds and emits only a safe timeout error', async () => {
@@ -181,6 +249,6 @@ describe('Binance read-only signed client', () => {
     const result = client.getCoins().catch((error) => error);
     await hasStarted;
     await vi.advanceTimersByTimeAsync(10_000);
-    expect((await result).message).toBe('Binance read request timed out.');
+    expect(await result).toMatchObject({ message: 'Binance read request timed out.', reason: 'timeout', operation: 'networks' });
   });
 });

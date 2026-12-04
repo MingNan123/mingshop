@@ -24,6 +24,13 @@ const tron = {
 } as const;
 
 describe('stablecoin network profiles', () => {
+  it.each(['POL', 'MATIC'])('round-trips Polygon provider code %s without changing the frozen deposit-history identity', (network) => {
+    const profile = { ...base, kind: 'binance', endpoint: '', tokenAddress: '', label: 'Polygon PoS',
+      verification: 'binance', binanceNetwork: network };
+    const parsed = parseStablecoinSnapshot(JSON.stringify(profile));
+    expect(parsed?.binanceNetwork).toBe(network);
+    expect(parseStablecoinSnapshot(stablecoinSnapshot(parsed!))?.binanceNetwork).toBe(network);
+  });
   it('preserves Binance verification on frozen order snapshots and rejects downgrade', () => {
     const profile = { ...base, kind: 'binance', endpoint: '', tokenAddress: '', verification: 'binance', binanceNetwork: 'BASE', minimumDeposit: '0.01' };
     const parsed = parseStablecoinSnapshot(JSON.stringify(profile));

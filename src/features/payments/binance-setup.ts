@@ -5,7 +5,7 @@ import { parseStablecoinProfiles, type StablecoinNetworkProfile } from './stable
 const CANDIDATES = [
   { token: 'usdc', network: 'BASE', aliases: ['BASE'], label: 'Base' },
   { token: 'usdc', network: 'ARBITRUM', aliases: ['ARBITRUM'], label: 'Arbitrum One' },
-  { token: 'usdc', network: 'MATIC', aliases: ['MATIC', 'POLYGON'], label: 'Polygon PoS' },
+  { token: 'usdc', network: 'POL', aliases: ['POL', 'MATIC', 'POLYGON'], label: 'Polygon PoS' },
   { token: 'usdc', network: 'ETH', aliases: ['ETH'], label: 'Ethereum (ERC20)' },
   { token: 'usdt', network: 'TRX', aliases: ['TRX'], label: 'TRON (TRC20)' },
   { token: 'usdt', network: 'BSC', aliases: ['BSC'], label: 'BNB Smart Chain (BEP20)' },
@@ -37,11 +37,17 @@ export async function prepareBinanceNetworks(
   if (!isReadingOnlyBinanceKey(await client.getApiRestrictions())) {
     throw new Error('Binance key must have reading permission only.');
   }
-  const coins = await client.getCoins();
+  // A preview must prove that the settlement endpoint is readable too, even
+  // when there are no shop invoices. Do not retain or display account history.
+  const probeEnd = Date.now();
+  for (const coin of ['USDC', 'USDT']) {
+    await client.getDeposits(coin, probeEnd - 24 * 60 * 60 * 1000, probeEnd, 0, 1);
+  }
+  const coins = await client.getCoins(['USDC', 'USDT']);
   const prepared: PreparedBinanceNetworks = { profiles: [], unavailable: [], readingOnly: true };
   for (const candidate of CANDIDATES) {
     const coin = coins.find((row) => row.coin === candidate.token.toUpperCase());
-    const network = coin?.networkList.find((row) => (candidate.aliases as readonly string[]).includes(row.network));
+    const network = coin?.networkList.find((row) => row.depositEnable && (candidate.aliases as readonly string[]).includes(row.network));
     if (!network || !network.depositEnable || coin?.depositAllEnable === false) {
       prepared.unavailable.push({ token: candidate.token.toUpperCase(), network: candidate.label, reason: '当前账户未开放此网络充值' });
       continue;
