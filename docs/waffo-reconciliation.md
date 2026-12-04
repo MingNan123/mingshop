@@ -1,6 +1,7 @@
 # Waffo payment reconciliation
 
-`/admin/payments` mirrors production one-time payments from the Waffo GraphQL
+The Waffo tab of Transaction reconciliation (`/admin/payments`) mirrors
+production one-time payments from the Waffo GraphQL
 API using the existing Worker credentials. The configured product determines
 the store; test-mode orders are excluded. The five-minute scheduled handler
 and the authenticated manual sync button use the same leased sync job.

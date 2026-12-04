@@ -12,8 +12,10 @@ support `redirect: 'error'`. HTTP failures never change verification rules.
 
 ## Configure
 
-After normal project verification and deployment, open `/admin/binance` using
-an administrator session. Check the connection, review each address, and apply
+After normal project verification and deployment, open the Binance tab under
+Transaction reconciliation (`/admin/payments?tab=binance`) using an administrator
+session. The former `/admin/binance` URL redirects to this tab. Check the
+connection, review each address, and apply
 the verified networks. Every apply queries Binance again; addresses supplied
 by the browser are never trusted. The allowed pairs are USDC on Base, Arbitrum
 One, Polygon PoS and Ethereum, and USDT on TRON, BNB Smart Chain and Ethereum.

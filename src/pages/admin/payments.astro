@@ -6,10 +6,86 @@ import Pagination from '../../components/Pagination.astro';
 import {formatPrice,formatDate,getConfig} from '../../config';
 import {listMerchantPayments,countMerchantPayments} from '../../features/payments/waffoLedgerDb';
 import {paginate,queryHref} from '../../pagination';
+import BinancePanel from '../../features/payments/BinancePanel.astro';
+import { loadStablecoinProfiles } from '../../features/payments/stablecoin-networks';
+import { prepareBinanceNetworks, applyBinanceNetworks } from '../../features/payments/binance-setup';
+import { reconcileBinancePayments } from '../../features/payments/binance-reconciliation';
+import { BinanceApiError } from '../../features/payments/binance-api';
+
+export const prerender = false;
+const isBinance = Astro.url.searchParams.get('tab') === 'binance';
+if (Astro.request.method === 'POST' && !isBinance) return new Response('不允许的提交方式。', { status: 405, headers: { Allow: 'GET, HEAD', 'Cache-Control': 'no-store' } });
+
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+// This authenticated admin URL has no capability token. Native form POSTs
+// need their same-origin Origin header to pass Astro and the explicit CSRF gate.
+Astro.response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+
+const configured = Boolean(env.BINANCE_API_KEY?.trim() && env.BINANCE_API_SECRET?.trim());
+let preview: Awaited<ReturnType<typeof prepareBinanceNetworks>> | null = null;
+let errorText = '';
+const notices: Record<string, string> = {
+  applied: '币安收款网络已更新。新订单使用新的收款配置，已生成的付款请求仍按原配置核对。',
+  reconciled: '本次入账核对已完成。符合入账条件的订单已交给订单流程处理；未确认的付款继续等待。',
+};
+const notice = notices[Astro.url.searchParams.get('result') ?? ''] ?? '';
+
+if (Astro.request.method === 'POST' && isBinance) {
+  // Admin authentication is enforced by middleware; also require a same-origin
+  // form submission before using the account's read-only credentials.
+  if (Astro.request.headers.get('Origin') !== Astro.url.origin) {
+    return new Response('不允许跨站提交。', { status: 403, headers: { 'Cache-Control': 'no-store' } });
+  }
+  const form = await Astro.request.formData();
+  const action = String(form.get('action') ?? '');
+  if (!['check', 'apply', 'reconcile'].includes(action)) {
+    return new Response('无效操作。', { status: 400, headers: { 'Cache-Control': 'no-store' } });
+  }
+  if (!configured) {
+    errorText = '请先在该 Worker 的生产环境添加两个币安 Secret。';
+  } else {
+    const credentials = { apiKey: env.BINANCE_API_KEY!, apiSecret: env.BINANCE_API_SECRET! };
+    try {
+      if (action === 'reconcile') {
+        await reconcileBinancePayments(env.DB, Astro.url.origin, credentials);
+        return Astro.redirect('/admin/payments?tab=binance&result=reconciled', 303);
+      }
+      preview = await prepareBinanceNetworks(credentials);
+      if (action === 'apply') {
+        await applyBinanceNetworks(env.DB, preview);
+        return Astro.redirect('/admin/payments?tab=binance&result=applied', 303);
+      }
+    } catch (error) {
+      // Never place provider response bodies, credentials, or financial records
+      // in the page, URL, or application logs.
+      errorText = '币安核验暂未完成。请检查密钥是否只允许读取、IP 限制是否符合部署环境，以及币安服务是否可用，然后重试。';
+      if (error instanceof BinanceApiError) {
+        const operations: Record<string, string> = {
+          permissions: '权限检查', networks: '充值网络检查', address: '收款地址读取', history: '入账记录读取',
+        };
+        const reasons: Record<string, string> = {
+          credentials: '密钥格式不正确', clock: '请求时间异常', signing: '请求签名失败',
+          response: '接口响应格式不兼容', transport: '服务器连接请求未完成',
+          timeout: '连接超时', upstream: '币安返回拒绝或服务异常', parameter: '查询参数不正确',
+        };
+        errorText += ` ${operations[error.operation ?? ''] ?? '连接检查'}：${reasons[error.reason ?? ''] ?? '核验未完成'}。`;
+        errorText += ` (HTTP ${error.httpStatus ?? '-'}; code ${error.code ?? '-'})`;
+      }
+    }
+  }
+}
+
+const savedProfiles = isBinance
+  ? (await loadStablecoinProfiles(env.DB)).filter(profile => profile.verification === 'binance')
+  : [];
 const successfulOnly=Astro.url.searchParams.get('status')!=='all';
-const matchCount=await countMerchantPayments(env.DB,successfulOnly);
-const {page,totalPages,offset}=paginate(Astro.url.searchParams,matchCount,50);
-const {rows,count}=await listMerchantPayments(env.DB,50,offset,successfulOnly);
+const ledger = !isBinance ? await (async () => {
+  const matchCount=await countMerchantPayments(env.DB,successfulOnly);
+  const {page,totalPages,offset}=paginate(Astro.url.searchParams,matchCount,50);
+  const {rows,count}=await listMerchantPayments(env.DB,50,offset,successfulOnly);
+  return { page, totalPages, rows, count };
+})() : null;
+const { rows, count, page, totalPages } = ledger ?? { rows: [], count: 0, page: 1, totalPages: 1 };
 const timeZone=Astro.locals.settings?.timeZone??getConfig().timeZone;
 const statusNames:Record<string,string>={succeeded:'付款成功',failed:'付款失败',pending:'等待付款',processing:'处理中',expired:'已过期',canceled:'已取消'};
 const matchNames:Record<string,string>={matched:'核对一致',unmatched:'未匹配商店订单',amount_mismatch:'订单金额不一致',reference_mismatch:'交易编号不一致'};
@@ -17,7 +93,12 @@ const message=Astro.url.searchParams.get('message');
 ---
 <AdminLayout title="交易对账" active="payments">
   <h1 class="mb-3 text-3xl font-semibold tracking-tight">交易对账</h1>
-  <p class="mb-6 text-sm text-gray-500">直接读取 Waffo 商户平台的生产交易。失败和待付款交易不计入实付；USDC、支付宝等其他方式仍在订单页查看。</p>
+  <p class="mb-6 text-sm leading-7 text-gray-500">集中核对 Waffo 商户交易与币安 USDT、USDC 收款。按支付渠道查看交易记录、收款网络和入账确认。</p>
+  <nav aria-label="交易对账分类" class="mb-6 flex flex-wrap gap-2 border-b border-line pb-3 text-sm">
+    <a href="/admin/payments" aria-current={!isBinance ? 'page' : undefined} class:list={['rounded-lg px-4 py-2 font-medium', !isBinance ? 'bg-brand text-on-brand' : 'border border-line hover:bg-surface']}>Waffo 交易</a>
+    <a href="/admin/payments?tab=binance" aria-current={isBinance ? 'page' : undefined} class:list={['rounded-lg px-4 py-2 font-medium', isBinance ? 'bg-brand text-on-brand' : 'border border-line hover:bg-surface']}>币安收款核验</a>
+  </nav>
+  {isBinance ? <BinancePanel configured={configured} preview={preview} errorText={errorText} notice={notice} savedProfiles={savedProfiles} /> : <Fragment>
   {message && <p class="mb-5 rounded-md border border-line p-3 text-sm" role="status">{message}</p>}
   <WaffoPaymentSummary />
   <div class="mb-3 flex flex-wrap justify-between gap-3 text-sm">
@@ -44,4 +125,5 @@ const message=Astro.url.searchParams.get('message');
     {rows.length===0 && <p class="py-10 text-center text-gray-500">完成同步后，商户交易会显示在这里。</p>}
   </div>
   <Pagination page={page} totalPages={totalPages} hrefFor={(p:number)=>queryHref('/admin/payments',{status:successfulOnly?undefined:'all',page:p>1?p:undefined})} />
+  </Fragment>}
 </AdminLayout>
